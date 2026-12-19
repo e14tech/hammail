@@ -1,0 +1,6 @@
+/hammail
+/hammail.exe
+*.test
+*.out
+.idea/
+.vscode/

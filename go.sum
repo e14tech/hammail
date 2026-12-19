@@ -1,0 +1,6 @@
+github.com/la5nta/wl2k-go v1.0.2 h1:0R59Gtk2Dh0SS/yONVrDw6YE38ukF5Rci/UBLzDArBM=
+github.com/la5nta/wl2k-go v1.0.2/go.mod h1:DuuDzLELrEoDA8nYPa5KnJSQjGnxYS1HhveAJLNgENk=
+github.com/mappu/miqt v0.15.0 h1:J49IgpaMEYRy5pWKCLzZ0XWjlG70I8BKBNAuXMaGOGY=
+github.com/mappu/miqt v0.15.0/go.mod h1:xFg7ADaO1QSkmXPsPODoKe/bydJpRG9fgCYyIDl/h1U=
+github.com/paulrosania/go-charset v0.0.0-20190326053356-55c9d7a5834c h1:P6XGcuPTigoHf4TSu+3D/7QOQ1MbL6alNwrGhcW7sKw=
+github.com/paulrosania/go-charset v0.0.0-20190326053356-55c9d7a5834c/go.mod h1:YnNlZP7l4MhyGQ4CBRwv6ohZTPrUJJZtEv4ZgADkbs4=
