@@ -1,0 +1,154 @@
+package rig
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+
+	"github.com/e14tech/hammail/internal/tnc"
+)
+
+// Manager supervises a local Hamlib rigctld process.
+type Manager struct {
+	OnLog func(string)
+
+	mu     sync.Mutex
+	proc   *tnc.Process
+	cfg    ManagedConfig
+	active bool
+}
+
+// Apply starts or restarts managed rigctld for cfg. A matching running
+// process is left in place.
+func (m *Manager) Apply(ctx context.Context, cfg ManagedConfig) error {
+	if m == nil {
+		return fmt.Errorf("rig manager is nil")
+	}
+	cfg = cfg.normalized()
+	if cfg.Model <= 0 {
+		return fmt.Errorf("managed Hamlib requires a rig model ID")
+	}
+
+	m.mu.Lock()
+	same := m.active && m.proc != nil && managedConfigEqual(m.cfg, cfg)
+	m.mu.Unlock()
+	if same {
+		return nil
+	}
+
+	if err := m.Stop(); err != nil {
+		return err
+	}
+
+	path, err := LookPath(cfg.Path)
+	if err != nil {
+		return missingRigctldError(cfg.Path, err)
+	}
+	args := RigctldArgs(cfg)
+	ready := cfg.ListenAddr()
+	m.logf("Starting managed rigctld %s %s", path, strings.Join(args, " "))
+	proc, err := tnc.Start(ctx, tnc.Spec{
+		Name:      "rigctld",
+		Path:      path,
+		Args:      args,
+		ReadyAddr: ready,
+		OnLog:     m.OnLog,
+	})
+	if err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	m.proc = proc
+	m.cfg = cfg
+	m.active = true
+	m.mu.Unlock()
+	m.logf("Managed rigctld is listening on %s", ready)
+	return nil
+}
+
+// Stop shuts down a managed rigctld process.
+func (m *Manager) Stop() error {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	proc := m.proc
+	m.proc = nil
+	m.active = false
+	m.cfg = ManagedConfig{}
+	m.mu.Unlock()
+	if proc != nil {
+		return proc.Stop()
+	}
+	return nil
+}
+
+// Running reports whether a managed rigctld process is active.
+func (m *Manager) Running() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.active && m.proc != nil
+}
+
+// Address returns the loopback address of the managed daemon, if running.
+func (m *Manager) Address() string {
+	if m == nil {
+		return ""
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.active {
+		return ""
+	}
+	return m.cfg.ListenAddr()
+}
+
+// LookPath reports whether the named rigctld binary can be resolved.
+func LookPath(path string) (string, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		path = DefaultRigctldPath
+	}
+	if strings.Contains(path, string(os.PathSeparator)) {
+		if _, err := os.Stat(path); err != nil {
+			return "", err
+		}
+		return path, nil
+	}
+	return exec.LookPath(path)
+}
+
+func missingRigctldError(path string, err error) error {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		path = DefaultRigctldPath
+	}
+	return fmt.Errorf("rigctld was not found (%s). Install Hamlib and ensure rigctld is on PATH, or set the binary path in Settings: %w", path, err)
+}
+
+func managedConfigEqual(a, b ManagedConfig) bool {
+	a = a.normalized()
+	b = b.normalized()
+	return a.Path == b.Path &&
+		a.Model == b.Model &&
+		a.Device == b.Device &&
+		serialBaud(a.Baud) == serialBaud(b.Baud) &&
+		a.PTTMethod == b.PTTMethod &&
+		a.PTTPort == b.PTTPort &&
+		a.Port == b.Port &&
+		a.ExtraArgs == b.ExtraArgs
+}
+
+func (m *Manager) logf(format string, args ...any) {
+	if m == nil || m.OnLog == nil {
+		return
+	}
+	m.OnLog(fmt.Sprintf(format, args...))
+}

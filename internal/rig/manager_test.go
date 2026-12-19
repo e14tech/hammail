@@ -1,0 +1,145 @@
+package rig
+
+import (
+	"context"
+	"net"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestManagedProcessLifecycle(t *testing.T) {
+	t.Setenv("HAMMAIL_RIGCTLD_HELPER", "1")
+	lnPort := freeTCPPort(t)
+
+	mgr := &Manager{}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	cfg := ManagedConfig{
+		Path:      os.Args[0],
+		Model:     1,
+		PTTMethod: "cat",
+		Port:      lnPort,
+	}
+	if err := mgr.Apply(ctx, cfg); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if !mgr.Running() {
+		t.Fatal("expected manager running")
+	}
+	if mgr.Address() != cfg.ListenAddr() {
+		t.Fatalf("address = %q", mgr.Address())
+	}
+
+	probeCtx, probeCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer probeCancel()
+	result, err := ProbeRigctld(probeCtx, mgr.Address())
+	if err != nil {
+		_ = mgr.Stop()
+		t.Fatalf("ProbeRigctld: %v", err)
+	}
+	if result.FrequencyHz != 14074000 || result.Mode != "USB" {
+		_ = mgr.Stop()
+		t.Fatalf("probe = %+v", result)
+	}
+
+	if err := mgr.Apply(ctx, cfg); err != nil {
+		_ = mgr.Stop()
+		t.Fatalf("Apply same config: %v", err)
+	}
+
+	next := cfg
+	next.Port = freeTCPPort(t)
+	if err := mgr.Apply(ctx, next); err != nil {
+		_ = mgr.Stop()
+		t.Fatalf("Apply restart: %v", err)
+	}
+	if mgr.Address() != next.ListenAddr() {
+		_ = mgr.Stop()
+		t.Fatalf("restarted address = %q", mgr.Address())
+	}
+
+	if err := mgr.Stop(); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if mgr.Running() {
+		t.Fatal("expected manager stopped")
+	}
+}
+
+func TestManagedProcessMissingBinary(t *testing.T) {
+	mgr := &Manager{}
+	err := mgr.Apply(context.Background(), ManagedConfig{
+		Path:  "hammail-missing-rigctld-binary",
+		Model: 1,
+		Port:  freeTCPPort(t),
+	})
+	if err == nil || !strings.Contains(err.Error(), "rigctld was not found") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestManagedProcessEarlyExit(t *testing.T) {
+	t.Setenv("HAMMAIL_RIGCTLD_HELPER", "1")
+	mgr := &Manager{}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := mgr.Apply(ctx, ManagedConfig{
+		Path:      os.Args[0],
+		Model:     1,
+		Port:      freeTCPPort(t),
+		ExtraArgs: "--fail-early",
+	})
+	if err == nil {
+		_ = mgr.Stop()
+		t.Fatal("expected early exit error")
+	}
+	if !strings.Contains(err.Error(), "exited before listening") && !strings.Contains(err.Error(), "no such serial port") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestManagedProcessRequiresModel(t *testing.T) {
+	mgr := &Manager{}
+	if err := mgr.Apply(context.Background(), ManagedConfig{Path: os.Args[0]}); err == nil {
+		t.Fatal("expected model error")
+	}
+}
+
+func TestManagedDummyRigctldIfInstalled(t *testing.T) {
+	if _, err := LookPath("rigctld"); err != nil {
+		t.Skip("rigctld is not installed")
+	}
+	mgr := &Manager{}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	cfg := ManagedConfig{
+		Path:      "rigctld",
+		Model:     1,
+		PTTMethod: "cat",
+		Port:      freeTCPPort(t),
+	}
+	if err := mgr.Apply(ctx, cfg); err != nil {
+		t.Fatalf("Apply dummy rigctld: %v", err)
+	}
+	defer mgr.Stop()
+
+	result, err := ProbeRigctld(ctx, mgr.Address())
+	if err != nil {
+		t.Fatalf("ProbeRigctld: %v", err)
+	}
+	if result.FrequencyHz <= 0 || result.Mode == "" {
+		t.Fatalf("probe = %+v", result)
+	}
+}
+
+func freeTCPPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return ln.Addr().(*net.TCPAddr).Port
+}

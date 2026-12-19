@@ -8,9 +8,10 @@ import (
 )
 
 const (
-	ModeNone    = "none"
-	ModeRigctld = "rigctld"
-	ModeXMLRPC  = "xmlrpc"
+	ModeNone          = "none"
+	ModeRigctld       = "rigctld"
+	ModeHamlibManaged = "hamlib-managed"
+	ModeXMLRPC        = "xmlrpc"
 
 	DefaultRigctldAddress = "127.0.0.1:4532"
 	DefaultXMLRPCAddress  = "http://127.0.0.1:12345"
@@ -31,7 +32,7 @@ func Open(mode, address string) (Controller, error) {
 	switch normalizeMode(mode) {
 	case ModeNone:
 		return Noop{}, nil
-	case ModeRigctld:
+	case ModeRigctld, ModeHamlibManaged:
 		if strings.TrimSpace(address) == "" {
 			address = DefaultRigctldAddress
 		}
@@ -50,7 +51,9 @@ func normalizeMode(mode string) string {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "", ModeNone, "disabled", "off":
 		return ModeNone
-	case ModeRigctld, "hamlib":
+	case ModeHamlibManaged, "managed", "managed-hamlib", "managed-rigctld":
+		return ModeHamlibManaged
+	case ModeRigctld, "hamlib", "hamlib-external", "external-rigctld":
 		return ModeRigctld
 	case ModeXMLRPC, "flrig":
 		return ModeXMLRPC

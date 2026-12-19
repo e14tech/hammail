@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -28,6 +29,10 @@ const (
 	DefaultARDOPBandwidth = "2000MAX"
 	DefaultRigctldAddress = "127.0.0.1:4532"
 	DefaultXMLRPCAddress  = "http://127.0.0.1:12345"
+	DefaultRigctldPath    = "rigctld"
+	DefaultRigctldPort    = 4532
+	DefaultRigBaud        = "Default"
+	DefaultRigPTTMethod   = "cat"
 
 	DefaultIonLinkAddress   = "127.0.0.1:8300"
 	DefaultIonLinkBandwidth = "2300"
@@ -37,9 +42,15 @@ const (
 	DefaultGardopTXDelayMs  = 100
 	DefaultIonLinkPath      = "ionlink"
 
-	RigModeNone    = "none"
-	RigModeRigctld = "rigctld"
-	RigModeXMLRPC  = "xmlrpc"
+	RigModeNone          = "none"
+	RigModeRigctld       = "rigctld"
+	RigModeHamlibManaged = "hamlib-managed"
+	RigModeXMLRPC        = "xmlrpc"
+
+	RigPTTMethodCAT  = "cat"
+	RigPTTMethodRTS  = "rts"
+	RigPTTMethodDTR  = "dtr"
+	RigPTTMethodNone = "none"
 
 	PropEngineBuiltin = "builtin"
 	PropEngineVOACAP  = "voacapl"
@@ -64,6 +75,12 @@ var GardopAudioBackends = []string{"auto", "malgo", "nosound", "wav"}
 
 // GardopRigModes is the set of gardop --rig values.
 var GardopRigModes = []string{"none", "rigctld", "flrig", "xmlrpc"}
+
+// RigBaudRates is the set of serial speeds offered for managed Hamlib.
+var RigBaudRates = []string{"Default", "1200", "2400", "4800", "9600", "19200", "38400", "57600", "115200"}
+
+// RigPTTMethods is the set of managed Hamlib PTT methods shown in Settings.
+var RigPTTMethods = []string{"CAT (Rig)", "RTS", "DTR", "None"}
 
 // Config holds the operator settings used by the mailbox and sessions.
 type Config struct {
@@ -95,6 +112,15 @@ type Config struct {
 	RigMode    string `json:"rig_mode,omitempty"`
 	RigAddress string `json:"rig_address,omitempty"`
 	RigPTT     bool   `json:"rig_ptt,omitempty"`
+
+	RigctldPath  string `json:"rigctld_path,omitempty"`
+	RigModel     int    `json:"rig_model,omitempty"`
+	RigDevice    string `json:"rig_device,omitempty"`
+	RigBaud      string `json:"rig_baud,omitempty"`
+	RigPTTMethod string `json:"rig_ptt_method,omitempty"`
+	RigPTTPort   string `json:"rig_ptt_port,omitempty"`
+	RigctldPort  int    `json:"rigctld_port,omitempty"`
+	RigctldArgs  string `json:"rigctld_args,omitempty"`
 
 	PropEngine string `json:"prop_engine,omitempty"`
 }
@@ -163,6 +189,10 @@ func Default() (Config, error) {
 		IonLinkBandwidth: DefaultIonLinkBandwidth,
 		IonLinkPath:      DefaultIonLinkPath,
 		RigMode:          RigModeNone,
+		RigctldPath:      DefaultRigctldPath,
+		RigBaud:          DefaultRigBaud,
+		RigPTTMethod:     DefaultRigPTTMethod,
+		RigctldPort:      DefaultRigctldPort,
 		PropEngine:       PropEngineBuiltin,
 	}.Normalize(), nil
 }
@@ -248,6 +278,12 @@ func (c Config) Normalize() Config {
 	c.IonLinkFlags = strings.TrimSpace(c.IonLinkFlags)
 	c.RigMode = normalizeRigMode(c.RigMode)
 	c.RigAddress = strings.TrimSpace(c.RigAddress)
+	c.RigctldPath = strings.TrimSpace(c.RigctldPath)
+	c.RigDevice = strings.TrimSpace(c.RigDevice)
+	c.RigBaud = normalizeRigBaud(c.RigBaud)
+	c.RigPTTMethod = normalizeRigPTTMethod(c.RigPTTMethod)
+	c.RigPTTPort = strings.TrimSpace(c.RigPTTPort)
+	c.RigctldArgs = strings.TrimSpace(c.RigctldArgs)
 	c.PropEngine = normalizePropEngine(c.PropEngine)
 	if c.MailboxDir == "" {
 		if mbox, err := DefaultMailboxDir(); err == nil {
@@ -284,7 +320,21 @@ func (c Config) Normalize() Config {
 	if c.IonLinkPath == "" {
 		c.IonLinkPath = DefaultIonLinkPath
 	}
-	if c.RigAddress == "" {
+	if c.RigctldPath == "" {
+		c.RigctldPath = DefaultRigctldPath
+	}
+	if c.RigBaud == "" {
+		c.RigBaud = DefaultRigBaud
+	}
+	if c.RigPTTMethod == "" {
+		c.RigPTTMethod = DefaultRigPTTMethod
+	}
+	if c.RigctldPort <= 0 {
+		c.RigctldPort = DefaultRigctldPort
+	}
+	if c.RigMode == RigModeHamlibManaged {
+		c.RigAddress = ManagedRigctldAddress(c.RigctldPort)
+	} else if c.RigAddress == "" {
 		c.RigAddress = defaultRigAddress(c.RigMode)
 	}
 	if c.PropEngine == "" {
@@ -308,7 +358,9 @@ func normalizeRigMode(mode string) string {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "", RigModeNone, "disabled", "off":
 		return RigModeNone
-	case RigModeRigctld, "hamlib":
+	case RigModeHamlibManaged, "managed", "hamlib-managed-rigctld", "managed-hamlib", "managed-rigctld":
+		return RigModeHamlibManaged
+	case RigModeRigctld, "hamlib", "hamlib-external", "external-rigctld":
 		return RigModeRigctld
 	case RigModeXMLRPC, "flrig":
 		return RigModeXMLRPC
@@ -321,11 +373,61 @@ func defaultRigAddress(mode string) string {
 	switch mode {
 	case RigModeXMLRPC:
 		return DefaultXMLRPCAddress
-	case RigModeRigctld:
+	case RigModeRigctld, RigModeHamlibManaged:
 		return DefaultRigctldAddress
 	default:
 		return ""
 	}
+}
+
+// ManagedRigctldAddress returns the loopback address of a managed rigctld.
+func ManagedRigctldAddress(port int) string {
+	if port <= 0 {
+		port = DefaultRigctldPort
+	}
+	return fmt.Sprintf("127.0.0.1:%d", port)
+}
+
+func normalizeRigBaud(baud string) string {
+	baud = strings.TrimSpace(baud)
+	if baud == "" || strings.EqualFold(baud, "default") {
+		return DefaultRigBaud
+	}
+	return baud
+}
+
+func normalizeRigPTTMethod(method string) string {
+	switch strings.ToLower(strings.TrimSpace(method)) {
+	case "", RigPTTMethodCAT, "rig", "cat (rig)", "cat(rig)":
+		return RigPTTMethodCAT
+	case RigPTTMethodRTS:
+		return RigPTTMethodRTS
+	case RigPTTMethodDTR:
+		return RigPTTMethodDTR
+	case RigPTTMethodNone, "off", "disabled":
+		return RigPTTMethodNone
+	default:
+		return strings.ToLower(strings.TrimSpace(method))
+	}
+}
+
+// RigPTTMethodLabel returns the Settings label for a stored PTT method.
+func RigPTTMethodLabel(method string) string {
+	switch normalizeRigPTTMethod(method) {
+	case RigPTTMethodRTS:
+		return "RTS"
+	case RigPTTMethodDTR:
+		return "DTR"
+	case RigPTTMethodNone:
+		return "None"
+	default:
+		return "CAT (Rig)"
+	}
+}
+
+// RigPTTMethodFromLabel converts a Settings PTT label to a stored method.
+func RigPTTMethodFromLabel(label string) string {
+	return normalizeRigPTTMethod(label)
 }
 
 // CMSAddress returns the Telnet CMS host:port to dial.
@@ -340,7 +442,12 @@ func (c Config) CMSAddress() string {
 // RigEnabled reports whether CAT/rig control is configured.
 func (c Config) RigEnabled() bool {
 	c = c.Normalize()
-	return c.RigMode == RigModeRigctld || c.RigMode == RigModeXMLRPC
+	return c.RigMode == RigModeRigctld || c.RigMode == RigModeHamlibManaged || c.RigMode == RigModeXMLRPC
+}
+
+// ManagedHamlib reports whether HamMail should auto-launch a local rigctld.
+func (c Config) ManagedHamlib() bool {
+	return c.Normalize().RigMode == RigModeHamlibManaged
 }
 
 // MissingConnectFields returns the names of fields required before a CMS connect.
@@ -396,9 +503,27 @@ func (c Config) Validate() error {
 		return fmt.Errorf("invalid gardop rig mode %q", c.GardopRig)
 	}
 	switch c.RigMode {
-	case RigModeNone, RigModeRigctld, RigModeXMLRPC:
+	case RigModeNone, RigModeRigctld, RigModeHamlibManaged, RigModeXMLRPC:
 	default:
 		return fmt.Errorf("invalid rig mode %q", c.RigMode)
+	}
+	if c.RigMode == RigModeHamlibManaged {
+		if c.RigModel <= 0 {
+			return fmt.Errorf("managed Hamlib requires a rig model ID")
+		}
+		if c.RigctldPort <= 0 || c.RigctldPort > 65535 {
+			return fmt.Errorf("invalid rigctld port %d", c.RigctldPort)
+		}
+		switch c.RigPTTMethod {
+		case RigPTTMethodCAT, RigPTTMethodRTS, RigPTTMethodDTR, RigPTTMethodNone:
+		default:
+			return fmt.Errorf("invalid rig PTT method %q", c.RigPTTMethod)
+		}
+		if c.RigBaud != DefaultRigBaud {
+			if _, err := strconv.Atoi(c.RigBaud); err != nil {
+				return fmt.Errorf("invalid rig baud rate %q", c.RigBaud)
+			}
+		}
 	}
 	switch c.PropEngine {
 	case PropEngineBuiltin, PropEngineVOACAP:
