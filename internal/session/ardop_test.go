@@ -94,38 +94,107 @@ func TestARDOPDialerQSYThenConnect(t *testing.T) {
 }
 
 func TestARDOPDialerCancel(t *testing.T) {
-	if raceDetector {
-		t.Skip("wl2k-go ARDOP TNC state is racy when a dial is aborted")
-	}
+	testARDOPDialCancel(t, mockAbortRespond, true)
+}
+
+func TestARDOPDialerCancelDrop(t *testing.T) {
+	testARDOPDialCancel(t, mockAbortDrop, true)
+}
+
+func TestARDOPDialerCancelSilent(t *testing.T) {
+	testARDOPDialCancel(t, mockAbortSilent, true)
+}
+
+func TestARDOPDialerCancelTimeout(t *testing.T) {
+	testARDOPDialCancel(t, mockAbortSilent, false)
+}
+
+func TestARDOPDialerCloseDuringDial(t *testing.T) {
 	tnc := startMockARDOP(t)
 	tnc.holdConnect = true
 	defer tnc.Close()
 
-	d := &ARDOPDialer{Addr: tnc.Addr(), MyCall: "N0CALL", GridSquare: "EM12"}
+	d := &ARDOPDialer{Addr: tnc.Addr(), MyCall: "N0CALL", GridSquare: "EM12", Bandwidth: "500MAX"}
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	errCh := make(chan error, 1)
 	go func() {
 		_, err := d.Dial(ctx, DialRequest{MyCall: "N0CALL", TargetCall: "K4HVF"})
 		errCh <- err
 	}()
+	waitForARQCALL(t, tnc)
 
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if tnc.sawPrefix("ARQCALL") {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
+	if err := d.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
 	}
 	cancel()
 
 	select {
 	case err := <-errCh:
 		if err == nil {
+			t.Fatal("expected dial error after Close")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Dial did not return after Close")
+	}
+}
+
+func testARDOPDialCancel(t *testing.T, mode mockAbortMode, cancelDial bool) {
+	t.Helper()
+	prevWait := ardopAbortWait
+	ardopAbortWait = 300 * time.Millisecond
+	defer func() { ardopAbortWait = prevWait }()
+
+	tnc := startMockARDOP(t)
+	tnc.holdConnect = true
+	tnc.abortMode = mode
+	defer tnc.Close()
+
+	d := &ARDOPDialer{Addr: tnc.Addr(), MyCall: "N0CALL", GridSquare: "EM12", Bandwidth: "2000MAX"}
+	defer d.Close()
+
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if cancelDial {
+		ctx, cancel = context.WithCancel(context.Background())
+	} else {
+		ctx, cancel = context.WithTimeout(context.Background(), 200*time.Millisecond)
+	}
+	defer cancel()
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := d.Dial(ctx, DialRequest{MyCall: "N0CALL", TargetCall: "K4HVF"})
+		errCh <- err
+	}()
+	waitForARQCALL(t, tnc)
+	if cancelDial {
+		cancel()
+	}
+
+	select {
+	case err := <-errCh:
+		if err == nil {
 			t.Fatal("expected cancel error")
 		}
-	case <-time.After(3 * time.Second):
+		if ctx.Err() == nil {
+			t.Fatalf("ctx still active after Dial returned: %v", err)
+		}
+	case <-time.After(5 * time.Second):
 		t.Fatal("Dial did not return after cancel")
 	}
+}
+
+func waitForARQCALL(t *testing.T, tnc *mockARDOP) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if tnc.sawPrefix("ARQCALL") {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("TNC did not receive ARQCALL")
 }
 
 type recordRig struct {
@@ -144,10 +213,19 @@ func (r *recordRig) SetPTT(_ context.Context, on bool) error {
 }
 func (r *recordRig) Close() error { return nil }
 
+type mockAbortMode int
+
+const (
+	mockAbortRespond mockAbortMode = iota
+	mockAbortDrop
+	mockAbortSilent
+)
+
 type mockARDOP struct {
 	ctrl        net.Listener
 	data        net.Listener
 	holdConnect bool
+	abortMode   mockAbortMode
 
 	mu   sync.Mutex
 	cmds []string
@@ -293,9 +371,17 @@ func (m *mockARDOP) handleCtrl(conn net.Conn) {
 			fmt.Fprint(conn, "NEWSTATE ISS\r")
 			fmt.Fprint(conn, "CONNECTED N0CALL 500\r")
 		case cmd == "ABORT" || cmd == "DISCONNECT":
-			fmt.Fprintf(conn, "%s\r", cmd)
-			fmt.Fprint(conn, "NEWSTATE DISC\r")
-			fmt.Fprint(conn, "DISCONNECTED\r")
+			switch m.abortMode {
+			case mockAbortSilent:
+				continue
+			case mockAbortDrop:
+				return
+			default:
+				fmt.Fprintf(conn, "%s\r", cmd)
+				fmt.Fprint(conn, "STATE DISC\r")
+				fmt.Fprint(conn, "NEWSTATE DISC\r")
+				fmt.Fprint(conn, "DISCONNECTED\r")
+			}
 		case cmd == "VERSION":
 			fmt.Fprint(conn, "VERSION mock-ardop\r")
 		default:

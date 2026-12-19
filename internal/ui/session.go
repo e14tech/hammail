@@ -16,7 +16,10 @@ type sessionDialog struct {
 	log       *qt.QPlainTextEdit
 	abort     *qt.QPushButton
 	cancel    context.CancelFunc
+	onClosed  func()
 	finished  bool
+	failed    bool
+	closed    bool
 }
 
 func newSessionDialog(parent *qt.QWidget, cancel context.CancelFunc) *sessionDialog {
@@ -64,11 +67,22 @@ func newSessionDialog(parent *qt.QWidget, cancel context.CancelFunc) *sessionDia
 	})
 
 	d.dialog.OnFinished(func(int) {
+		d.closed = true
 		if !d.finished && d.cancel != nil {
 			d.cancel()
+			return
 		}
+		d.notifyClosed()
 	})
 	return d
+}
+
+func (d *sessionDialog) notifyClosed() {
+	if d.onClosed != nil {
+		cb := d.onClosed
+		d.onClosed = nil
+		cb()
+	}
 }
 
 func (d *sessionDialog) apply(ev session.Event) {
@@ -104,14 +118,18 @@ func (d *sessionDialog) apply(ev session.Event) {
 
 func (d *sessionDialog) finish(err error) {
 	d.finished = true
+	d.failed = err != nil
 	d.abort.SetText("Close")
 	d.abort.SetEnabled(true)
 	if err != nil {
 		if d.status.Text() == "" || d.status.Text() == "Aborting..." {
 			d.status.SetText(err.Error())
 		}
-		return
+	} else {
+		d.progress.SetRange(0, 1)
+		d.progress.SetValue(1)
 	}
-	d.progress.SetRange(0, 1)
-	d.progress.SetValue(1)
+	if d.closed {
+		d.notifyClosed()
+	}
 }

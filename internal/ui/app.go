@@ -59,6 +59,7 @@ type App struct {
 	sessionCancel context.CancelFunc
 	sessionDlg    *sessionDialog
 	managedStop   func()
+	connectPicker *ardopConnectDialog
 
 	rigMu  sync.Mutex
 	rigMgr *rig.Manager
@@ -651,6 +652,7 @@ func (a *App) openSettings() {
 		a.store = store
 	}
 	a.cfg = next
+	a.connectPicker = nil
 	a.refresh()
 	a.status.ShowMessage("Settings saved")
 	go a.applyManagedRigFromConfig(next, true)
@@ -733,7 +735,20 @@ func (a *App) connectRadio(transport string) {
 		}
 	}
 
-	picker := newARDOPConnectDialog(a.window.QWidget, a.cfg, transport)
+	picker := a.ensureRadioPicker(transport)
+	a.runRadioConnect(picker)
+}
+
+func (a *App) ensureRadioPicker(transport string) *ardopConnectDialog {
+	if a.connectPicker == nil {
+		a.connectPicker = newARDOPConnectDialog(a.window.QWidget, a.cfg, transport)
+	} else if transport != "" {
+		a.connectPicker.transport.SetCurrentText(transportLabelFor(transport, a.cfg))
+	}
+	return a.connectPicker
+}
+
+func (a *App) runRadioConnect(picker *ardopConnectDialog) {
 	if picker.Exec() != int(qt.QDialog__Accepted) {
 		return
 	}
@@ -745,6 +760,11 @@ func (a *App) connectRadio(transport string) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	dlg := newSessionDialog(a.window.QWidget, cancel)
+	dlg.onClosed = func() {
+		if shouldReopenConnectPicker(true, pickerSessionErr(dlg.failed)) {
+			a.runRadioConnect(picker)
+		}
+	}
 	a.sessionMu.Lock()
 	a.sessionCancel = cancel
 	a.sessionDlg = dlg
@@ -765,6 +785,7 @@ func (a *App) connectRadio(transport string) {
 						a.sessionMu.Unlock()
 						a.setConnectEnabled(true)
 						dlg.finish(startErr)
+						a.refresh()
 					})
 					return
 				}
@@ -777,6 +798,7 @@ func (a *App) connectRadio(transport string) {
 					a.sessionMu.Unlock()
 					a.setConnectEnabled(true)
 					dlg.finish(openErr)
+					a.refresh()
 				})
 				return
 			}
@@ -822,9 +844,6 @@ func (a *App) runARDOPSession(ctx context.Context, cfg config.Config, store *mai
 		return err
 	}
 	defer managed.Stop()
-	a.sessionMu.Lock()
-	a.managedStop = func() { _ = managed.Stop() }
-	a.sessionMu.Unlock()
 
 	dialer := &session.ARDOPDialer{
 		Addr:       cfg.ARDOPAddress,
@@ -838,6 +857,11 @@ func (a *App) runARDOPSession(ctx context.Context, cfg config.Config, store *mai
 		OnLog:      logf,
 	}
 	defer dialer.Close()
+	a.sessionMu.Lock()
+	// Window-close cancels the session first, then closes the TNC. gardop is
+	// stopped afterwards by the deferred managed.Stop.
+	a.managedStop = func() { _ = dialer.Close() }
+	a.sessionMu.Unlock()
 
 	_, err := session.Run(ctx, session.Options{
 		Callsign:   cfg.Callsign,

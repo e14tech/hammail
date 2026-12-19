@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/la5nta/wl2k-go/transport"
 	"github.com/la5nta/wl2k-go/transport/ardop"
@@ -17,6 +18,12 @@ import (
 const (
 	DefaultARDOPAddr      = "127.0.0.1:8515"
 	DefaultARDOPBandwidth = "2000MAX"
+)
+
+var (
+	ardopAbortWait     = 2 * time.Second
+	ardopDialSettle    = 250 * time.Millisecond
+	ardopInterruptWait = 2 * time.Second
 )
 
 // ARDOPDialer connects to a remote station through an ARDOP TNC using the
@@ -32,8 +39,41 @@ type ARDOPDialer struct {
 	PTTViaRig  bool
 	OnLog      func(string)
 
-	mu  sync.Mutex
-	tnc *ardop.TNC
+	mu   sync.Mutex
+	tnc  *ardop.TNC
+	live *ardopSession
+}
+
+type ardopSession struct {
+	tnc       *ardop.TNC
+	closeOnce sync.Once
+}
+
+func (s *ardopSession) shutdown() {
+	if s == nil {
+		return
+	}
+	s.closeOnce.Do(func() {
+		if s.tnc == nil {
+			return
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			defer func() { recover() }()
+			_ = s.tnc.Close()
+		}()
+		select {
+		case <-done:
+		case <-time.After(ardopAbortWait):
+			s.tnc.Interrupt()
+			select {
+			case <-done:
+			case <-time.After(ardopInterruptWait):
+				s.tnc.Interrupt()
+			}
+		}
+	})
 }
 
 // Dial implements Dialer.
@@ -73,9 +113,10 @@ func (d *ARDOPDialer) Dial(ctx context.Context, req DialRequest) (net.Conn, erro
 	if err != nil {
 		return nil, fmt.Errorf("ARDOP TNC: %w", err)
 	}
+	live := &ardopSession{tnc: tnc}
 
 	if err := configureTNC(tnc, d.Bandwidth, d.CWID); err != nil {
-		_ = tnc.Close()
+		live.shutdown()
 		return nil, err
 	}
 	if d.PTTViaRig && d.Rig != nil {
@@ -85,44 +126,53 @@ func (d *ARDOPDialer) Dial(ctx context.Context, req DialRequest) (net.Conn, erro
 
 	d.mu.Lock()
 	d.tnc = tnc
+	d.live = live
 	d.mu.Unlock()
-
-	stop := watchARDOPCancel(ctx, tnc)
-	defer stop()
 
 	bw, err := parseBandwidth(d.Bandwidth)
 	if err != nil {
-		_ = tnc.Close()
+		d.releaseTNC(live)
 		return nil, err
 	}
 
 	if err := ctx.Err(); err != nil {
-		_ = tnc.Close()
+		d.releaseTNC(live)
 		return nil, err
 	}
 
 	d.logf("Calling %s on ARDOP", target)
 	conn, err := dialARDOP(ctx, tnc, target, bw)
 	if err != nil {
-		_ = tnc.Close()
+		d.releaseTNC(live)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		return nil, err
 	}
-	return &ardopConn{Conn: conn, dialer: d, tnc: tnc}, nil
+	return &ardopConn{Conn: conn, dialer: d, live: live}, nil
 }
 
 // Close releases a TNC left open after a failed or finished session.
 func (d *ARDOPDialer) Close() error {
 	d.mu.Lock()
-	tnc := d.tnc
+	live := d.live
 	d.tnc = nil
+	d.live = nil
 	d.mu.Unlock()
-	if tnc != nil {
-		return tnc.Close()
+	if live != nil {
+		live.shutdown()
 	}
 	return nil
+}
+
+func (d *ARDOPDialer) releaseTNC(live *ardopSession) {
+	d.mu.Lock()
+	if d.live == live {
+		d.tnc = nil
+		d.live = nil
+	}
+	d.mu.Unlock()
+	live.shutdown()
 }
 
 func (d *ARDOPDialer) qsy(ctx context.Context) error {
@@ -170,33 +220,82 @@ func parseBandwidth(s string) (ardop.Bandwidth, error) {
 	return bw, nil
 }
 
+type ardopDialResult struct {
+	conn net.Conn
+	err  error
+}
+
 func dialARDOP(ctx context.Context, tnc *ardop.TNC, target string, bw ardop.Bandwidth) (net.Conn, error) {
-	if bw.IsZero() {
-		return tnc.Dial(target)
-	}
-	type result struct {
-		conn net.Conn
-		err  error
-	}
-	done := make(chan result, 1)
+	done := make(chan ardopDialResult, 1)
 	go func() {
-		conn, err := tnc.DialBandwidth(target, bw, ardop.DefaultConnectRequests)
-		done <- result{conn, err}
+		defer func() {
+			if rec := recover(); rec != nil {
+				done <- ardopDialResult{err: fmt.Errorf("ARDOP dial aborted")}
+			}
+		}()
+		var conn net.Conn
+		var err error
+		if bw.IsZero() {
+			conn, err = tnc.Dial(target)
+		} else {
+			conn, err = tnc.DialBandwidth(target, bw, ardop.DefaultConnectRequests)
+		}
+		done <- ardopDialResult{conn, err}
 	}()
 	select {
 	case res := <-done:
 		return res.conn, res.err
 	case <-ctx.Done():
-		// Closing the TNC unblocks DialBandwidth. wl2k-go's TNC state field is
-		// not synchronized, so Abort/Close during an in-flight ARQCALL can race
-		// inside the library; closing the TCP sockets is the least invasive stop.
-		_ = tnc.Close()
-		res := <-done
+		res := abortARDOPDial(tnc, done)
 		if res.conn != nil {
 			_ = res.conn.Close()
 		}
 		return nil, ctx.Err()
 	}
+}
+
+func abortARDOPDial(tnc *ardop.TNC, done <-chan ardopDialResult) ardopDialResult {
+	abortDone := make(chan struct{})
+	go func() {
+		defer close(abortDone)
+		defer func() { recover() }()
+		_ = tnc.Abort()
+	}()
+
+	timer := time.NewTimer(ardopAbortWait)
+	defer timer.Stop()
+
+	var res ardopDialResult
+	got := false
+	select {
+	case res = <-done:
+		got = true
+	case <-abortDone:
+		select {
+		case res = <-done:
+			got = true
+		case <-time.After(ardopDialSettle):
+		case <-timer.C:
+		}
+	case <-timer.C:
+	}
+	if !got {
+		tnc.Interrupt()
+		select {
+		case res = <-done:
+			got = true
+		case <-time.After(ardopInterruptWait):
+			tnc.Interrupt()
+			res = <-done
+		}
+	}
+	select {
+	case <-abortDone:
+	case <-time.After(ardopInterruptWait):
+		tnc.Interrupt()
+		<-abortDone
+	}
+	return res
 }
 
 func normalizeARDOPAddr(addr string) string {
@@ -225,7 +324,7 @@ func dataPortAddr(ctrl string) string {
 type ardopConn struct {
 	net.Conn
 	dialer *ARDOPDialer
-	tnc    *ardop.TNC
+	live   *ardopSession
 	once   sync.Once
 }
 
@@ -235,15 +334,14 @@ func (c *ardopConn) Close() error {
 		if c.Conn != nil {
 			err = c.Conn.Close()
 		}
-		if c.tnc != nil {
-			if cerr := c.tnc.Close(); err == nil {
-				err = cerr
-			}
+		if c.live != nil {
+			c.live.shutdown()
 		}
 		if c.dialer != nil {
 			c.dialer.mu.Lock()
-			if c.dialer.tnc == c.tnc {
+			if c.dialer.live == c.live {
 				c.dialer.tnc = nil
+				c.dialer.live = nil
 			}
 			c.dialer.mu.Unlock()
 			if c.dialer.PTTViaRig && c.dialer.Rig != nil {
@@ -265,21 +363,6 @@ func (p pttAdapter) SetPTT(on bool) error {
 		ctx = context.Background()
 	}
 	return p.rig.SetPTT(ctx, on)
-}
-
-func watchARDOPCancel(ctx context.Context, tnc *ardop.TNC) func() {
-	done := make(chan struct{})
-	var once sync.Once
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = tnc.Abort()
-		case <-done:
-		}
-	}()
-	return func() {
-		once.Do(func() { close(done) })
-	}
 }
 
 var _ transport.PTTController = pttAdapter{}
