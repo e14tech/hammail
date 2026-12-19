@@ -1,6 +1,6 @@
 # HamMail
 
-HamMail is a standalone, cross-platform native desktop Winlink mailbox. Version 0.5.1 keeps the classic three-pane mailbox, Telnet CMS exchange, ARDOP radio sessions, rig control, RMS gateway picker, and HF propagation estimator, and adds IonLink TCP TNC transport plus first-class managed `gardop` support.
+HamMail is a standalone, cross-platform native desktop Winlink mailbox. Version 0.5.2 keeps the classic three-pane mailbox, Telnet CMS exchange, ARDOP radio sessions, rig control, RMS gateway picker, and HF propagation estimator, and adds IonLink TCP TNC transport plus first-class managed `gardop` support.
 
 It is a Qt 6 GUI application written in Go. Mailbox, configuration, session, rig, RMS list, propagation, IonLink, and managed-TNC logic live in packages that can be unit-tested without a display server. The Qt UI itself needs Qt 6 development files.
 
@@ -37,10 +37,10 @@ From the repository root:
 go build -o hammail ./cmd/hammail
 ```
 
-The About dialog, `--version`, Winlink session identification, and HTTP User-Agent strings all use the same version helper. A local `go build` from a checkout reports `0.5.1`. Tagged module builds use `runtime/debug.ReadBuildInfo()`. Release builds can stamp a version with:
+The About dialog, `--version`, Winlink session identification, and HTTP User-Agent strings all use the same version helper. A local `go build` from a checkout reports `0.5.2`. Tagged module builds use `runtime/debug.ReadBuildInfo()`. Release builds can stamp a version with:
 
 ```bash
-go build -ldflags "-X github.com/e14tech/hammail/internal/version.buildVersion=0.5.1" -o hammail ./cmd/hammail
+go build -ldflags "-X github.com/e14tech/hammail/internal/version.buildVersion=0.5.2" -o hammail ./cmd/hammail
 ```
 
 Pure-Go packages can be tested without Qt:
@@ -165,6 +165,7 @@ Optional `--rx-device`, `--tx-device`, and `--rig-addr` are added when those Set
 - Current cached solar flux (`SFI`, optional `Kp`, cache age, and an offline indicator) in the dialog header
 - Manual target callsign and dial frequency (kHz) for offline use or a direct peer/gateway connect
 - **Connect** starts the selected radio session in the live Session dialog
+- If the session fails, is aborted, or is cancelled, closing the Session dialog reopens the Connect picker with the previous transport, filters, and gateway selection so another RMS channel can be tried immediately. A successful exchange still returns to the mailbox.
 
 HamMail downloads Winlink's public ARDOP RMS listing, caches it locally, and falls back to that cache when the network is unavailable. Distance and bearing are computed from your configured grid square with Maidenhead conversion, Haversine distance, and initial azimuth.
 
