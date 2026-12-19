@@ -1,20 +1,20 @@
 # HamMail
 
-HamMail is a standalone, cross-platform native desktop Winlink mailbox. Version 0.1 provides a classic three-pane mailbox and Winlink CMS exchange over Telnet.
+HamMail is a standalone, cross-platform native desktop Winlink mailbox. Version 0.2 keeps the classic three-pane mailbox and Telnet CMS exchange, and adds ARDOP radio sessions, rig control, and an RMS gateway picker.
 
-It is a Qt 6 GUI application written in Go. Mailbox, configuration, and session logic live in pure Go packages that can be unit-tested without Qt or a display server.
+It is a Qt 6 GUI application written in Go. Mailbox, configuration, session, rig, and RMS list logic live in packages that can be unit-tested without a display server. The Qt UI itself needs Qt 6 development files.
 
 ## Architecture
 
-- **Go** application logic (`internal/config`, `internal/mailstore`, `internal/session`)
-- **[wl2k-go](https://github.com/la5nta/wl2k-go)** as a library for the Winlink B2F protocol, Telnet transport, and Pat-compatible mailbox directories (`in`, `out`, `sent`, `archive`)
+- **Go** application logic (`internal/config`, `internal/mailstore`, `internal/session`, `internal/rig`, `internal/rmslist`)
+- **[wl2k-go](https://github.com/la5nta/wl2k-go)** as a library for the Winlink B2F protocol, Telnet transport, ARDOP TNC host protocol, and Pat-compatible mailbox directories (`in`, `out`, `sent`, `archive`)
 - **[miqt](https://github.com/mappu/miqt)** Qt 6 bindings (`github.com/mappu/miqt/qt6`) for the native desktop UI
 
 HamMail talks to `wl2k-go` directly. It has no runtime dependency on `pat` or `pat http`.
 
-Winlink Telnet sessions run on a background goroutine. Qt widget updates are marshalled onto the GUI thread with `github.com/mappu/miqt/qt6/mainthread`.
+Winlink sessions run on a background goroutine. Qt widget updates are marshalled onto the GUI thread with `github.com/mappu/miqt/qt6/mainthread`.
 
-The session layer dials through a small `Dialer` interface so a later release can add radio transports without rewriting exchange handling.
+The session layer dials through a small `Dialer` interface. Telnet CMS and ARDOP both use that path.
 
 ## Requirements
 
@@ -22,6 +22,8 @@ The session layer dials through a small `Dialer` interface so a later release ca
 - A C++ toolchain with CGO enabled
 - Qt 6.4 or later development files (`Qt6Core`, `Qt6Gui`, `Qt6Widgets`)
 - `pkg-config`
+- For ARDOP: a running ARDOP TNC such as [`ardopcf`](https://github.com/pflarue/ardop) (Linux) or [`gardop`](https://github.com/pflarue/gardop) (macOS/Linux/FreeBSD), listening on the standard host TCP ports
+- Optional rig control: Hamlib `rigctld`, or an XML-RPC server such as `flrig` or `wfview`
 
 ## Build
 
@@ -34,7 +36,7 @@ go build -o hammail ./cmd/hammail
 Pure-Go packages can be tested without Qt:
 
 ```bash
-go test -race ./internal/config/... ./internal/mailstore/... ./internal/session/...
+go test -race ./internal/config/... ./internal/mailstore/... ./internal/session/... ./internal/rig/... ./internal/rmslist/...
 ```
 
 ### Linux
@@ -78,13 +80,15 @@ go build -o hammail ./cmd/hammail
 
 ### macOS
 
-Install Go and Qt 6 with Homebrew, then make sure `pkg-config` can find Qt:
+Install Go, Qt 6, and `pkg-config` with Homebrew:
 
 ```bash
-brew install go pkg-config qt
-export PKG_CONFIG_PATH="$(brew --prefix qt)/lib/pkgconfig:${PKG_CONFIG_PATH}"
+brew install go qtbase pkg-config
+export PKG_CONFIG_PATH="$(brew --prefix qtbase)/lib/pkgconfig:${PKG_CONFIG_PATH}"
 go build -o hammail ./cmd/hammail
 ```
+
+If Homebrew installs Qt as `qt` rather than `qtbase`, use `$(brew --prefix qt)/lib/pkgconfig` instead.
 
 ### Windows
 
@@ -101,11 +105,51 @@ Cross-building with miqt-docker is also supported by the miqt project. See the [
 
 1. Start `hammail`.
 2. Open **Settings** and enter your callsign, Winlink password, and Maidenhead grid square.
-3. Compose a message and **Post to Outbox**, or select **Connect (Telnet)** to exchange mail with the Winlink CMS.
+3. Compose a message and **Post to Outbox**.
+4. Select **Connect (Telnet)** to exchange mail with the Winlink CMS, or **Connect (ARDOP)** to reach an RMS gateway over the radio.
 
-Configuration is stored at `os.UserConfigDir()/hammail/config.json` with mode `0600`. The default mailbox is `os.UserConfigDir()/hammail/mailbox`.
+Unread messages appear in bold with a `●` indicator. Opening a message marks it read and updates the folder count immediately. Use **Mark Unread** / **Mark Read** in the action bar, the Message menu, or the message-list context menu to toggle the flag later.
 
-The default CMS Telnet target is `wl2k-go`'s standard address (`server.winlink.org:8772`). An optional Telnet address override is available in Settings.
+On Linux, FreeBSD, and Windows the window shows both the menu bar and a toolbar. On macOS the native menu bar is used instead of the in-window toolbar, and **Settings...** / **Quit** use the standard macOS application-menu roles (`Cmd+,` and `Cmd+Q`).
+
+Configuration is stored at `os.UserConfigDir()/hammail/config.json` with mode `0600`. The default mailbox is `os.UserConfigDir()/hammail/mailbox`. The RMS gateway cache is `os.UserConfigDir()/hammail/rmslist.json`.
+
+The default CMS Telnet target is `cms-z.winlink.org:8772`, Winlink's development/test CMS, until HamMail is registered for production `server.winlink.org`. An optional Telnet address override is available in Settings. A previously saved Telnet address is kept as-is.
+
+## Telnet CMS
+
+**Connect (Telnet)** opens a B2F session to the configured CMS. This path does not use the radio, ARDOP TNC, or rig control.
+
+## ARDOP
+
+Start `ardopcf` or `gardop` so the TNC is listening on the ARDOP host protocol (control `127.0.0.1:8515`, data `8516` by default). HamMail uses `wl2k-go`'s ARDOP transport over that TCP protocol.
+
+In **Settings**:
+
+- **TNC Address**: ARDOP control host/port (default `127.0.0.1:8515`)
+- **ARQ Bandwidth**: `200MAX`, `500MAX`, `1000MAX`, or `2000MAX`
+- **CW ID**: ask the TNC to send a CW ID
+
+**Connect (ARDOP)** opens the RMS gateway picker:
+
+- Searchable table of public ARDOP RMS channels (Callsign, Dial Freq, Band, Mode/BW, Grid, Distance, Bearing)
+- Band filter and **Refresh List**
+- Manual target callsign and dial frequency (kHz) for offline use or a direct peer/gateway connect
+- **Connect** starts the ARDOP session in the live Session dialog
+
+HamMail downloads Winlink's public ARDOP RMS listing, caches it locally, and falls back to that cache when the network is unavailable. Distance and bearing are computed from your configured grid square with Maidenhead conversion, Haversine distance, and initial azimuth.
+
+If rig control is enabled and a dial frequency is available, HamMail QSYs the radio before the ARDOP connect.
+
+## Rig control
+
+**Settings → Rig Control** selects how HamMail talks to the radio:
+
+- **None**: no CAT control. Use this with VOX, or when the TNC manages PTT itself.
+- **rigctld**: Hamlib TCP protocol, default `127.0.0.1:4532`
+- **XML-RPC**: XML-RPC over HTTP, default `http://127.0.0.1:12345`. Any compatible endpoint URL can be entered, including `flrig` and `wfview`.
+
+**PTT via rig** sends PTT on and off through the selected rig controller during the ARDOP session. Leave it off when the TNC, a sound-card interface, or VOX already keys the radio.
 
 ## Mailbox layout
 
@@ -118,12 +162,6 @@ mailbox/
   sent/
   archive/
 ```
-
-## v0.2 roadmap
-
-- ARDOP sessions through `ardopcf` on `localhost:8515`
-- Rig control through `rigctld` / `flrig`
-- Additional radio transports behind the existing session `Dialer` interface
 
 ## License
 

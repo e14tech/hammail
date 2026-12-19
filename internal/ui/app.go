@@ -4,6 +4,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -12,10 +13,11 @@ import (
 
 	"github.com/e14tech/hammail/internal/config"
 	"github.com/e14tech/hammail/internal/mailstore"
+	"github.com/e14tech/hammail/internal/rig"
 	"github.com/e14tech/hammail/internal/session"
 )
 
-const version = "0.1"
+const version = "0.2"
 
 // App is the main mailbox window and its supporting dialogs.
 type App struct {
@@ -30,12 +32,21 @@ type App struct {
 	reader  *qt.QTextEdit
 	header  *qt.QLabel
 
-	replyBtn   *qt.QPushButton
-	forwardBtn *qt.QPushButton
-	archiveBtn *qt.QPushButton
-	deleteBtn  *qt.QPushButton
+	replyBtn    *qt.QPushButton
+	forwardBtn  *qt.QPushButton
+	archiveBtn  *qt.QPushButton
+	deleteBtn   *qt.QPushButton
+	markReadBtn *qt.QPushButton
 
-	connectAct *qt.QAction
+	connectAct       *qt.QAction
+	connectARDOPAct  *qt.QAction
+	connectToolAct   *qt.QAction
+	connectARDOPTool *qt.QAction
+	markReadAct      *qt.QAction
+	replyAct         *qt.QAction
+	forwardAct       *qt.QAction
+	archiveAct       *qt.QAction
+	deleteAct        *qt.QAction
 
 	currentFolder mailstore.Folder
 	currentMID    string
@@ -87,7 +98,9 @@ func (a *App) build() {
 	a.window.Resize(1100, 720)
 
 	a.buildMenus()
-	a.buildToolbar()
+	if runtime.GOOS != "darwin" {
+		a.buildToolbar()
+	}
 
 	central := qt.NewQWidget2()
 	root := qt.NewQVBoxLayout(central)
@@ -103,6 +116,9 @@ func (a *App) build() {
 		if row < 0 || row >= len(mailstore.Folders) {
 			return
 		}
+		if mailstore.Folders[row] == a.currentFolder && a.table.RowCount() > 0 {
+			return
+		}
 		a.currentFolder = mailstore.Folders[row]
 		a.currentMID = ""
 		a.loadFolder()
@@ -112,8 +128,8 @@ func (a *App) build() {
 	hsplit.AddWidget(vsplit.QWidget)
 
 	a.table = qt.NewQTableWidget(vsplit.QWidget)
-	a.table.SetColumnCount(4)
-	a.table.SetHorizontalHeaderLabels([]string{"From / To", "Subject", "Date", "Size"})
+	a.table.SetColumnCount(5)
+	a.table.SetHorizontalHeaderLabels([]string{"", "From / To", "Subject", "Date", "Size"})
 	a.table.SetSelectionBehavior(qt.QAbstractItemView__SelectRows)
 	a.table.SetSelectionMode(qt.QAbstractItemView__SingleSelection)
 	a.table.SetEditTriggers(qt.QAbstractItemView__NoEditTriggers)
@@ -121,11 +137,14 @@ func (a *App) build() {
 	a.table.SetAlternatingRowColors(true)
 	a.table.VerticalHeader().SetVisible(false)
 	a.table.HorizontalHeader().SetStretchLastSection(false)
-	a.table.HorizontalHeader().SetSectionResizeMode2(1, qt.QHeaderView__Stretch)
+	a.table.HorizontalHeader().SetSectionResizeMode2(2, qt.QHeaderView__Stretch)
+	a.table.SetColumnWidth(0, 28)
+	a.table.SetContextMenuPolicy(qt.CustomContextMenu)
 	vsplit.AddWidget(a.table.QWidget)
 	a.table.OnCurrentCellChanged(func(row, _, _, _ int) {
 		a.showRow(row)
 	})
+	a.table.OnCustomContextMenuRequested(a.showMessageMenu)
 
 	readerPane := qt.NewQWidget2()
 	readerLayout := qt.NewQVBoxLayout(readerPane)
@@ -146,15 +165,18 @@ func (a *App) build() {
 	a.forwardBtn = qt.NewQPushButton3("Forward")
 	a.archiveBtn = qt.NewQPushButton3("Archive")
 	a.deleteBtn = qt.NewQPushButton3("Delete")
+	a.markReadBtn = qt.NewQPushButton3("Mark Unread")
 	btnRow.AddWidget(a.replyBtn.QWidget)
 	btnRow.AddWidget(a.forwardBtn.QWidget)
 	btnRow.AddWidget(a.archiveBtn.QWidget)
 	btnRow.AddWidget(a.deleteBtn.QWidget)
+	btnRow.AddWidget(a.markReadBtn.QWidget)
 	btnRow.AddStretch()
 	a.replyBtn.OnClicked(a.replySelected)
 	a.forwardBtn.OnClicked(a.forwardSelected)
 	a.archiveBtn.OnClicked(a.archiveSelected)
 	a.deleteBtn.OnClicked(a.deleteSelected)
+	a.markReadBtn.OnClicked(a.toggleReadSelected)
 	a.setReaderEnabled(false)
 
 	vsplit.AddWidget(readerPane)
@@ -179,22 +201,48 @@ func (a *App) buildMenus() {
 	refresh.OnTriggered(a.refresh)
 	fileMenu.AddSeparator()
 	settings := fileMenu.QWidget.AddActionWithText("&Settings...")
+	settings.SetShortcut(qt.NewQKeySequence2("Ctrl+,"))
+	settings.SetMenuRole(qt.QAction__PreferencesRole)
 	settings.OnTriggered(a.openSettings)
 	fileMenu.AddSeparator()
-	quit := fileMenu.QWidget.AddActionWithText("E&xit")
+	quit := fileMenu.QWidget.AddActionWithText("&Quit")
 	quit.SetShortcut(qt.NewQKeySequence2("Ctrl+Q"))
+	quit.SetMenuRole(qt.QAction__QuitRole)
 	quit.OnTriggered(func() { a.window.Close() })
 
+	messageMenu := bar.AddMenuWithTitle("&Message")
+	a.markReadAct = messageMenu.QWidget.AddActionWithText("Mark &Unread")
+	a.markReadAct.SetShortcut(qt.NewQKeySequence2("Ctrl+U"))
+	a.markReadAct.OnTriggered(a.toggleReadSelected)
+	a.markReadAct.SetEnabled(false)
+	messageMenu.AddSeparator()
+	a.replyAct = messageMenu.QWidget.AddActionWithText("&Reply")
+	a.replyAct.OnTriggered(a.replySelected)
+	a.replyAct.SetEnabled(false)
+	a.forwardAct = messageMenu.QWidget.AddActionWithText("&Forward")
+	a.forwardAct.OnTriggered(a.forwardSelected)
+	a.forwardAct.SetEnabled(false)
+	a.archiveAct = messageMenu.QWidget.AddActionWithText("&Archive")
+	a.archiveAct.OnTriggered(a.archiveSelected)
+	a.archiveAct.SetEnabled(false)
+	a.deleteAct = messageMenu.QWidget.AddActionWithText("&Delete")
+	a.deleteAct.OnTriggered(a.deleteSelected)
+	a.deleteAct.SetEnabled(false)
+
 	sessionMenu := bar.AddMenuWithTitle("&Session")
-	connect := sessionMenu.QWidget.AddActionWithText("&Connect (Telnet)")
-	connect.SetShortcut(qt.NewQKeySequence2("Ctrl+K"))
-	connect.OnTriggered(a.connectTelnet)
+	a.connectAct = sessionMenu.QWidget.AddActionWithText("&Connect (Telnet)")
+	a.connectAct.SetShortcut(qt.NewQKeySequence2("Ctrl+K"))
+	a.connectAct.OnTriggered(a.connectTelnet)
+	a.connectARDOPAct = sessionMenu.QWidget.AddActionWithText("Connect (&ARDOP)")
+	a.connectARDOPAct.SetShortcut(qt.NewQKeySequence2("Ctrl+Shift+K"))
+	a.connectARDOPAct.OnTriggered(a.connectARDOP)
 
 	helpMenu := bar.AddMenuWithTitle("&Help")
 	about := helpMenu.QWidget.AddActionWithText("&About HamMail")
+	about.SetMenuRole(qt.QAction__AboutRole)
 	about.OnTriggered(func() {
 		qt.QMessageBox_Information(a.window.QWidget, "About HamMail",
-			"HamMail "+version+"\nNative Winlink mailbox\nPure Go + Qt 6 + wl2k-go")
+			"HamMail "+version+"\nNative Winlink mailbox\nTelnet CMS and ARDOP\nPure Go + Qt 6 + wl2k-go")
 	})
 
 	a.window.SetMenuBar(bar)
@@ -206,8 +254,10 @@ func (a *App) buildToolbar() {
 
 	compose := tb.QWidget.AddActionWithText("Compose")
 	compose.OnTriggered(a.composeNew)
-	a.connectAct = tb.QWidget.AddActionWithText("Connect (Telnet)")
-	a.connectAct.OnTriggered(a.connectTelnet)
+	a.connectToolAct = tb.QWidget.AddActionWithText("Connect (Telnet)")
+	a.connectToolAct.OnTriggered(a.connectTelnet)
+	a.connectARDOPTool = tb.QWidget.AddActionWithText("Connect (ARDOP)")
+	a.connectARDOPTool.OnTriggered(a.connectARDOP)
 	refresh := tb.QWidget.AddActionWithText("Refresh")
 	refresh.OnTriggered(a.refresh)
 	settings := tb.QWidget.AddActionWithText("Settings")
@@ -231,15 +281,24 @@ func (a *App) reloadFolders() {
 			row = i
 		}
 	}
-	a.folders.Clear()
-	for _, c := range counts {
+	if a.folders.Count() != len(counts) {
+		a.folders.Clear()
+		for range counts {
+			a.folders.AddItem("")
+		}
+	}
+	for i, c := range counts {
 		label := fmt.Sprintf("%s (%d)", c.Folder, c.Count)
-		if c.Folder == mailstore.Inbox && c.Unread > 0 {
+		if c.Unread > 0 {
 			label = fmt.Sprintf("%s (%d unread / %d)", c.Folder, c.Unread, c.Count)
 		}
-		a.folders.AddItem(label)
+		if item := a.folders.Item(i); item != nil {
+			item.SetText(label)
+		}
 	}
-	a.folders.SetCurrentRow(row)
+	if a.folders.CurrentRow() != row {
+		a.folders.SetCurrentRow(row)
+	}
 }
 
 func (a *App) loadFolder() {
@@ -257,11 +316,12 @@ func (a *App) loadFolder() {
 		if showTo {
 			peer = msg.To
 		}
-		values := []string{peer, msg.Subject, msg.Date.Local().Format("2006-01-02 15:04"), formatSize(msg.Size)}
+		values := []string{unreadIndicator(msg.Unread), peer, msg.Subject, msg.Date.Local().Format("2006-01-02 15:04"), formatSize(msg.Size)}
 		for col, text := range values {
 			item := qt.NewQTableWidgetItem2(text)
 			if col == 0 {
 				item.SetData(int(qt.UserRole), qt.NewQVariant11(msg.MID))
+				item.SetTextAlignment(int(qt.AlignCenter))
 			}
 			if msg.Unread {
 				font := item.Font()
@@ -297,8 +357,14 @@ func (a *App) showRow(row int) {
 		return
 	}
 	if detail.Unread {
-		_ = a.store.MarkRead(a.currentFolder, mid)
-		a.reloadFolders()
+		if err := a.store.MarkRead(a.currentFolder, mid); err != nil {
+			a.errorBox("Mark Read", err.Error())
+		} else {
+			detail.Unread = false
+			a.setRowUnread(row, false)
+			a.reloadFolders()
+			a.updateMessageSummary(mid, false)
+		}
 	}
 	a.currentMID = mid
 	a.header.SetText(formatHeaders(detail))
@@ -308,6 +374,7 @@ func (a *App) showRow(row int) {
 	}
 	a.reader.SetPlainText(body)
 	a.setReaderEnabled(true)
+	a.updateMarkReadAction(false)
 }
 
 func (a *App) clearReader() {
@@ -322,6 +389,25 @@ func (a *App) setReaderEnabled(on bool) {
 	a.forwardBtn.SetEnabled(on)
 	a.archiveBtn.SetEnabled(on && a.currentFolder != mailstore.Archive)
 	a.deleteBtn.SetEnabled(on)
+	a.markReadBtn.SetEnabled(on)
+	if a.markReadAct != nil {
+		a.markReadAct.SetEnabled(on)
+	}
+	if a.replyAct != nil {
+		a.replyAct.SetEnabled(on)
+	}
+	if a.forwardAct != nil {
+		a.forwardAct.SetEnabled(on)
+	}
+	if a.archiveAct != nil {
+		a.archiveAct.SetEnabled(on && a.currentFolder != mailstore.Archive)
+	}
+	if a.deleteAct != nil {
+		a.deleteAct.SetEnabled(on)
+	}
+	if !on {
+		a.updateMarkReadAction(false)
+	}
 }
 
 func (a *App) selectedDetail() (mailstore.Detail, bool) {
@@ -365,6 +451,119 @@ func (a *App) archiveSelected() {
 		return
 	}
 	a.refresh()
+}
+
+func (a *App) toggleReadSelected() {
+	if a.currentMID == "" {
+		return
+	}
+	detail, err := a.store.Read(a.currentFolder, a.currentMID)
+	if err != nil {
+		a.errorBox("Read message", err.Error())
+		return
+	}
+	unread := !detail.Unread
+	if err := a.store.SetUnread(a.currentFolder, a.currentMID, unread); err != nil {
+		a.errorBox("Mark Read", err.Error())
+		return
+	}
+	a.updateMessageSummary(a.currentMID, unread)
+	if row := a.table.CurrentRow(); row >= 0 {
+		a.setRowUnread(row, unread)
+	}
+	a.reloadFolders()
+	a.updateMarkReadAction(unread)
+	if unread {
+		a.status.ShowMessage("Message marked unread")
+	} else {
+		a.status.ShowMessage("Message marked read")
+	}
+}
+
+func (a *App) showMessageMenu(pos *qt.QPoint) {
+	item := a.table.ItemAt(pos)
+	if item == nil {
+		return
+	}
+	a.table.SetCurrentCell(item.Row(), 0)
+	menu := qt.NewQMenu(a.table.QWidget)
+	unread := a.currentMessageUnread()
+	label := "Mark Unread"
+	if unread {
+		label = "Mark Read"
+	}
+	toggle := menu.QWidget.AddActionWithText(label)
+	toggle.OnTriggered(a.toggleReadSelected)
+	menu.AddSeparator()
+	reply := menu.QWidget.AddActionWithText("Reply")
+	reply.OnTriggered(a.replySelected)
+	forward := menu.QWidget.AddActionWithText("Forward")
+	forward.OnTriggered(a.forwardSelected)
+	archive := menu.QWidget.AddActionWithText("Archive")
+	archive.OnTriggered(a.archiveSelected)
+	archive.SetEnabled(a.currentFolder != mailstore.Archive)
+	del := menu.QWidget.AddActionWithText("Delete")
+	del.OnTriggered(a.deleteSelected)
+	menu.ExecWithPos(a.table.MapToGlobalWithQPoint(pos))
+}
+
+func (a *App) currentMessageUnread() bool {
+	if a.currentMID == "" {
+		return false
+	}
+	for _, msg := range a.messages {
+		if msg.MID == a.currentMID {
+			return msg.Unread
+		}
+	}
+	return false
+}
+
+func (a *App) updateMessageSummary(mid string, unread bool) {
+	for i := range a.messages {
+		if a.messages[i].MID == mid {
+			a.messages[i].Unread = unread
+			return
+		}
+	}
+}
+
+func (a *App) setRowUnread(row int, unread bool) {
+	if row < 0 || row >= a.table.RowCount() {
+		return
+	}
+	for col := 0; col < a.table.ColumnCount(); col++ {
+		item := a.table.Item(row, col)
+		if item == nil {
+			continue
+		}
+		if col == 0 {
+			item.SetText(unreadIndicator(unread))
+		}
+		font := item.Font()
+		font.SetBold(unread)
+		item.SetFont(font)
+	}
+}
+
+func (a *App) updateMarkReadAction(unread bool) {
+	label := "Mark Unread"
+	if unread {
+		label = "Mark Read"
+	}
+	if a.markReadBtn != nil {
+		a.markReadBtn.SetText(label)
+	}
+	if a.markReadAct != nil {
+		a.markReadAct.SetText(label)
+	}
+}
+
+func unreadIndicator(unread bool) string {
+	if unread {
+		return "●"
+	}
+	return ""
 }
 
 func (a *App) deleteSelected() {
@@ -458,7 +657,7 @@ func (a *App) connectTelnet() {
 	a.sessionCancel = cancel
 	a.sessionDlg = dlg
 	a.sessionMu.Unlock()
-	a.connectAct.SetEnabled(false)
+	a.setConnectEnabled(false)
 	dlg.dialog.Show()
 
 	cfg := a.cfg
@@ -471,6 +670,7 @@ func (a *App) connectTelnet() {
 			Mailbox:    store,
 			Dialer:     session.TelnetDialer{},
 			Address:    cfg.CMSAddress(),
+			Master:     true,
 			OnEvent: func(ev session.Event) {
 				mainthread.Start(func() {
 					dlg.apply(ev)
@@ -481,11 +681,128 @@ func (a *App) connectTelnet() {
 			a.sessionMu.Lock()
 			a.sessionCancel = nil
 			a.sessionMu.Unlock()
-			a.connectAct.SetEnabled(true)
+			a.setConnectEnabled(true)
 			dlg.finish(err)
 			a.refresh()
 		})
 	}()
+}
+
+func (a *App) connectARDOP() {
+	a.sessionMu.Lock()
+	running := a.sessionCancel != nil
+	a.sessionMu.Unlock()
+	if running {
+		if a.sessionDlg != nil {
+			a.sessionDlg.dialog.Show()
+			a.sessionDlg.dialog.Raise()
+		}
+		return
+	}
+
+	if err := a.cfg.ValidateForConnect(); err != nil {
+		a.errorBox("Connect", "Set callsign and Winlink password in Settings before connecting.")
+		a.openSettings()
+		if err := a.cfg.ValidateForConnect(); err != nil {
+			return
+		}
+	}
+
+	picker := newARDOPConnectDialog(a.window.QWidget, a.cfg)
+	if picker.Exec() != int(qt.QDialog__Accepted) {
+		return
+	}
+	target, err := picker.target()
+	if err != nil {
+		a.errorBox("Connect (ARDOP)", err.Error())
+		return
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	dlg := newSessionDialog(a.window.QWidget, cancel)
+	a.sessionMu.Lock()
+	a.sessionCancel = cancel
+	a.sessionDlg = dlg
+	a.sessionMu.Unlock()
+	a.setConnectEnabled(false)
+	dlg.dialog.Show()
+
+	cfg := a.cfg
+	store := a.store
+	go func() {
+		var controller rig.Controller = rig.Noop{}
+		if cfg.RigEnabled() {
+			opened, openErr := rig.Open(cfg.RigMode, cfg.RigAddress)
+			if openErr != nil {
+				mainthread.Start(func() {
+					a.sessionMu.Lock()
+					a.sessionCancel = nil
+					a.sessionMu.Unlock()
+					a.setConnectEnabled(true)
+					dlg.finish(openErr)
+				})
+				return
+			}
+			controller = opened
+		}
+		defer controller.Close()
+
+		dialer := &session.ARDOPDialer{
+			Addr:       cfg.ARDOPAddress,
+			MyCall:     cfg.Callsign,
+			GridSquare: cfg.GridSquare,
+			Bandwidth:  cfg.ARDOPBandwidth,
+			CWID:       cfg.ARDOPCWID,
+			Rig:        controller,
+			DialHz:     int64(target.DialKHz*1000 + 0.5),
+			PTTViaRig:  cfg.RigPTT && cfg.RigEnabled(),
+			OnLog: func(msg string) {
+				mainthread.Start(func() {
+					dlg.apply(session.Event{Kind: session.KindLog, Message: msg})
+				})
+			},
+		}
+		defer dialer.Close()
+
+		_, runErr := session.Run(ctx, session.Options{
+			Callsign:   cfg.Callsign,
+			Password:   cfg.Password,
+			GridSquare: cfg.GridSquare,
+			Mailbox:    store,
+			Dialer:     dialer,
+			Address:    cfg.ARDOPAddress,
+			TargetCall: target.Callsign,
+			Master:     true,
+			OnEvent: func(ev session.Event) {
+				mainthread.Start(func() {
+					dlg.apply(ev)
+				})
+			},
+		})
+		mainthread.Start(func() {
+			a.sessionMu.Lock()
+			a.sessionCancel = nil
+			a.sessionMu.Unlock()
+			a.setConnectEnabled(true)
+			dlg.finish(runErr)
+			a.refresh()
+		})
+	}()
+}
+
+func (a *App) setConnectEnabled(on bool) {
+	if a.connectAct != nil {
+		a.connectAct.SetEnabled(on)
+	}
+	if a.connectARDOPAct != nil {
+		a.connectARDOPAct.SetEnabled(on)
+	}
+	if a.connectToolAct != nil {
+		a.connectToolAct.SetEnabled(on)
+	}
+	if a.connectARDOPTool != nil {
+		a.connectARDOPTool.SetEnabled(on)
+	}
 }
 
 func (a *App) errorBox(title, text string) {

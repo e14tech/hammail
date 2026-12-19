@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"strings"
+
 	qt "github.com/mappu/miqt/qt6"
 
 	"github.com/e14tech/hammail/internal/config"
@@ -13,12 +15,21 @@ type settingsDialog struct {
 	grid     *qt.QLineEdit
 	mailbox  *qt.QLineEdit
 	telnet   *qt.QLineEdit
+
+	ardopAddr *qt.QLineEdit
+	ardopBW   *qt.QComboBox
+	ardopCWID *qt.QCheckBox
+
+	rigMode *qt.QComboBox
+	rigAddr *qt.QLineEdit
+	rigPTT  *qt.QCheckBox
 }
 
 func newSettingsDialog(parent *qt.QWidget, cfg config.Config) *settingsDialog {
+	cfg = cfg.Normalize()
 	d := &settingsDialog{dialog: qt.NewQDialog(parent)}
 	d.dialog.SetWindowTitle("Settings")
-	d.dialog.Resize(520, 260)
+	d.dialog.Resize(560, 520)
 
 	layout := qt.NewQVBoxLayout(d.dialog.QWidget)
 	d.dialog.SetLayout(layout.QLayout)
@@ -32,7 +43,7 @@ func newSettingsDialog(parent *qt.QWidget, cfg config.Config) *settingsDialog {
 	d.grid = qt.NewQLineEdit3(cfg.GridSquare)
 	d.mailbox = qt.NewQLineEdit3(cfg.MailboxDir)
 	d.telnet = qt.NewQLineEdit3(cfg.TelnetAddress)
-	d.telnet.SetPlaceholderText("server.winlink.org:8772")
+	d.telnet.SetPlaceholderText(config.DefaultCMSAddress)
 
 	form.AddRow3("Callsign", d.call.QWidget)
 	form.AddRow3("Winlink Password", d.password.QWidget)
@@ -53,6 +64,60 @@ func newSettingsDialog(parent *qt.QWidget, cfg config.Config) *settingsDialog {
 	form.AddRow3("Mailbox Directory", mboxRow)
 	form.AddRow3("Telnet Address", d.telnet.QWidget)
 
+	ardopBox := qt.NewQGroupBox3("ARDOP TNC")
+	ardopForm := qt.NewQFormLayout2()
+	ardopBox.QWidget.SetLayout(ardopForm.QLayout)
+	d.ardopAddr = qt.NewQLineEdit3(cfg.ARDOPAddress)
+	d.ardopAddr.SetPlaceholderText(config.DefaultARDOPAddress)
+	d.ardopBW = qt.NewQComboBox2()
+	d.ardopBW.AddItems(config.ARDOPBandwidths)
+	d.ardopBW.SetCurrentText(cfg.ARDOPBandwidth)
+	d.ardopCWID = qt.NewQCheckBox3("Send CW ID")
+	d.ardopCWID.SetChecked(cfg.ARDOPCWID)
+	ardopForm.AddRow3("TNC Address", d.ardopAddr.QWidget)
+	ardopForm.AddRow3("ARQ Bandwidth", d.ardopBW.QWidget)
+	ardopForm.AddRow3("CW ID", d.ardopCWID.QWidget)
+	layout.AddWidget(ardopBox.QWidget)
+
+	rigBox := qt.NewQGroupBox3("Rig Control")
+	rigForm := qt.NewQFormLayout2()
+	rigBox.QWidget.SetLayout(rigForm.QLayout)
+	d.rigMode = qt.NewQComboBox2()
+	d.rigMode.AddItem("None")
+	d.rigMode.AddItem("rigctld")
+	d.rigMode.AddItem("XML-RPC")
+	switch cfg.RigMode {
+	case config.RigModeRigctld:
+		d.rigMode.SetCurrentText("rigctld")
+	case config.RigModeXMLRPC:
+		d.rigMode.SetCurrentText("XML-RPC")
+	default:
+		d.rigMode.SetCurrentText("None")
+	}
+	d.rigAddr = qt.NewQLineEdit3(cfg.RigAddress)
+	d.rigPTT = qt.NewQCheckBox3("PTT via rig")
+	d.rigPTT.SetChecked(cfg.RigPTT)
+	rigForm.AddRow3("Mode", d.rigMode.QWidget)
+	rigForm.AddRow3("Address", d.rigAddr.QWidget)
+	rigForm.AddRow3("PTT", d.rigPTT.QWidget)
+	layout.AddWidget(rigBox.QWidget)
+	d.rigMode.OnCurrentTextChanged(func(text string) {
+		if strings.TrimSpace(d.rigAddr.Text()) != "" &&
+			d.rigAddr.Text() != config.DefaultRigctldAddress &&
+			d.rigAddr.Text() != config.DefaultXMLRPCAddress {
+			return
+		}
+		switch text {
+		case "rigctld":
+			d.rigAddr.SetText(config.DefaultRigctldAddress)
+		case "XML-RPC":
+			d.rigAddr.SetText(config.DefaultXMLRPCAddress)
+			d.rigAddr.SetPlaceholderText(config.DefaultXMLRPCAddress)
+		default:
+			d.rigAddr.SetText("")
+		}
+	})
+
 	buttons := qt.NewQDialogButtonBox7(qt.QDialogButtonBox__Save|qt.QDialogButtonBox__Cancel, d.dialog.QWidget)
 	layout.AddWidget(buttons.QWidget)
 	buttons.OnAccepted(func() { d.dialog.Accept() })
@@ -65,11 +130,24 @@ func (d *settingsDialog) Exec() int {
 }
 
 func (d *settingsDialog) config() config.Config {
+	mode := config.RigModeNone
+	switch d.rigMode.CurrentText() {
+	case "rigctld":
+		mode = config.RigModeRigctld
+	case "XML-RPC":
+		mode = config.RigModeXMLRPC
+	}
 	return config.Config{
-		Callsign:      d.call.Text(),
-		Password:      d.password.Text(),
-		GridSquare:    d.grid.Text(),
-		MailboxDir:    d.mailbox.Text(),
-		TelnetAddress: d.telnet.Text(),
+		Callsign:       d.call.Text(),
+		Password:       d.password.Text(),
+		GridSquare:     d.grid.Text(),
+		MailboxDir:     d.mailbox.Text(),
+		TelnetAddress:  d.telnet.Text(),
+		ARDOPAddress:   d.ardopAddr.Text(),
+		ARDOPBandwidth: d.ardopBW.CurrentText(),
+		ARDOPCWID:      d.ardopCWID.IsChecked(),
+		RigMode:        mode,
+		RigAddress:     d.rigAddr.Text(),
+		RigPTT:         d.rigPTT.IsChecked(),
 	}.Normalize()
 }
