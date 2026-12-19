@@ -1,12 +1,24 @@
 package ui
 
 import (
+	"context"
+	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	qt "github.com/mappu/miqt/qt6"
+	"github.com/mappu/miqt/qt6/mainthread"
 
 	"github.com/e14tech/hammail/internal/config"
+	"github.com/e14tech/hammail/internal/rig"
+)
+
+const (
+	rigModeNoneLabel     = "None"
+	rigModeManagedLabel  = "Hamlib (Managed)"
+	rigModeExternalLabel = "Hamlib (External rigctld)"
+	rigModeXMLRPCLabel   = "XML-RPC (flrig / generic)"
 )
 
 type settingsDialog struct {
@@ -36,24 +48,52 @@ type settingsDialog struct {
 	ionPath    *qt.QLineEdit
 	ionFlags   *qt.QLineEdit
 
-	rigMode *qt.QComboBox
-	rigAddr *qt.QLineEdit
-	rigPTT  *qt.QCheckBox
+	rigMode      *qt.QComboBox
+	rigAddr      *qt.QLineEdit
+	rigPTT       *qt.QCheckBox
+	rigForm      *qt.QFormLayout
+	rigManaged   *qt.QGroupBox
+	rigFilter    *qt.QLineEdit
+	rigModel     *qt.QComboBox
+	rigModelID   *qt.QLineEdit
+	rigDevice    *qt.QComboBox
+	rigBaud      *qt.QComboBox
+	rigPTTMethod *qt.QComboBox
+	rigPTTPort   *qt.QLineEdit
+	rigctldPath  *qt.QLineEdit
+	rigctldPort  *qt.QLineEdit
+	rigctldArgs  *qt.QLineEdit
+	rigInitBtn   *qt.QPushButton
+	rigStatus    *qt.QLabel
+	rigModels    []rig.Model
 
 	propEngine *qt.QComboBox
+
+	onInitialize func(config.Config) (string, error)
 }
 
-func newSettingsDialog(parent *qt.QWidget, cfg config.Config) *settingsDialog {
+func newSettingsDialog(parent *qt.QWidget, cfg config.Config, onInitialize func(config.Config) (string, error)) *settingsDialog {
 	cfg = cfg.Normalize()
-	d := &settingsDialog{dialog: qt.NewQDialog(parent)}
+	d := &settingsDialog{
+		dialog:       qt.NewQDialog(parent),
+		onInitialize: onInitialize,
+	}
 	d.dialog.SetWindowTitle("Settings")
-	d.dialog.Resize(620, 820)
+	d.dialog.Resize(680, 860)
 
 	layout := qt.NewQVBoxLayout(d.dialog.QWidget)
 	d.dialog.SetLayout(layout.QLayout)
 
+	scroll := qt.NewQScrollArea(d.dialog.QWidget)
+	scroll.SetWidgetResizable(true)
+	inner := qt.NewQWidget2()
+	innerLayout := qt.NewQVBoxLayout(inner)
+	inner.SetLayout(innerLayout.QLayout)
+	scroll.SetWidget(inner)
+	layout.AddWidget(scroll.QWidget)
+
 	form := qt.NewQFormLayout2()
-	layout.AddLayout(form.QLayout)
+	innerLayout.AddLayout(form.QLayout)
 
 	d.call = qt.NewQLineEdit3(cfg.Callsign)
 	d.password = qt.NewQLineEdit3(cfg.Password)
@@ -104,7 +144,7 @@ func newSettingsDialog(parent *qt.QWidget, cfg config.Config) *settingsDialog {
 	ardopForm.AddRow3("TNC Address", d.ardopAddr.QWidget)
 	ardopForm.AddRow3("ARQ Bandwidth", d.ardopBW.QWidget)
 	ardopForm.AddRow3("CW ID", d.ardopCWID.QWidget)
-	layout.AddWidget(ardopBox.QWidget)
+	innerLayout.AddWidget(ardopBox.QWidget)
 
 	gardopBox := qt.NewQGroupBox3("gardop (managed local TNC)")
 	gardopForm := qt.NewQFormLayout2()
@@ -131,7 +171,7 @@ func newSettingsDialog(parent *qt.QWidget, cfg config.Config) *settingsDialog {
 	gardopForm.AddRow3("Rig", d.gardopRig.QWidget)
 	gardopForm.AddRow3("Rig Address", d.gardopRigAddr.QWidget)
 	gardopForm.AddRow3("TX Delay (ms)", d.gardopDelay.QWidget)
-	layout.AddWidget(gardopBox.QWidget)
+	innerLayout.AddWidget(gardopBox.QWidget)
 
 	ionBox := qt.NewQGroupBox3("IonLink TNC")
 	ionForm := qt.NewQFormLayout2()
@@ -152,30 +192,9 @@ func newSettingsDialog(parent *qt.QWidget, cfg config.Config) *settingsDialog {
 	ionForm.AddRow3("Managed", d.ionManaged.QWidget)
 	ionForm.AddRow3("Binary Path", d.ionPath.QWidget)
 	ionForm.AddRow3("Extra Flags", d.ionFlags.QWidget)
-	layout.AddWidget(ionBox.QWidget)
+	innerLayout.AddWidget(ionBox.QWidget)
 
-	rigBox := qt.NewQGroupBox3("Rig Control")
-	rigForm := qt.NewQFormLayout2()
-	rigBox.QWidget.SetLayout(rigForm.QLayout)
-	d.rigMode = qt.NewQComboBox2()
-	d.rigMode.AddItem("None")
-	d.rigMode.AddItem("rigctld")
-	d.rigMode.AddItem("XML-RPC")
-	switch cfg.RigMode {
-	case config.RigModeRigctld:
-		d.rigMode.SetCurrentText("rigctld")
-	case config.RigModeXMLRPC:
-		d.rigMode.SetCurrentText("XML-RPC")
-	default:
-		d.rigMode.SetCurrentText("None")
-	}
-	d.rigAddr = qt.NewQLineEdit3(cfg.RigAddress)
-	d.rigPTT = qt.NewQCheckBox3("PTT via rig")
-	d.rigPTT.SetChecked(cfg.RigPTT)
-	rigForm.AddRow3("Mode", d.rigMode.QWidget)
-	rigForm.AddRow3("Address", d.rigAddr.QWidget)
-	rigForm.AddRow3("PTT", d.rigPTT.QWidget)
-	layout.AddWidget(rigBox.QWidget)
+	d.buildRigControls(innerLayout, cfg)
 
 	propBox := qt.NewQGroupBox3("HF Propagation")
 	propForm := qt.NewQFormLayout2()
@@ -189,24 +208,7 @@ func newSettingsDialog(parent *qt.QWidget, cfg config.Config) *settingsDialog {
 		d.propEngine.SetCurrentText("Built-in (Go)")
 	}
 	propForm.AddRow3("Estimator", d.propEngine.QWidget)
-	layout.AddWidget(propBox.QWidget)
-
-	d.rigMode.OnCurrentTextChanged(func(text string) {
-		if strings.TrimSpace(d.rigAddr.Text()) != "" &&
-			d.rigAddr.Text() != config.DefaultRigctldAddress &&
-			d.rigAddr.Text() != config.DefaultXMLRPCAddress {
-			return
-		}
-		switch text {
-		case "rigctld":
-			d.rigAddr.SetText(config.DefaultRigctldAddress)
-		case "XML-RPC":
-			d.rigAddr.SetText(config.DefaultXMLRPCAddress)
-			d.rigAddr.SetPlaceholderText(config.DefaultXMLRPCAddress)
-		default:
-			d.rigAddr.SetText("")
-		}
-	})
+	innerLayout.AddWidget(propBox.QWidget)
 
 	buttons := qt.NewQDialogButtonBox7(qt.QDialogButtonBox__Save|qt.QDialogButtonBox__Cancel, d.dialog.QWidget)
 	layout.AddWidget(buttons.QWidget)
@@ -215,23 +217,263 @@ func newSettingsDialog(parent *qt.QWidget, cfg config.Config) *settingsDialog {
 	return d
 }
 
+func (d *settingsDialog) buildRigControls(parent *qt.QVBoxLayout, cfg config.Config) {
+	rigBox := qt.NewQGroupBox3("Rig Control")
+	d.rigForm = qt.NewQFormLayout2()
+	rigBox.QWidget.SetLayout(d.rigForm.QLayout)
+
+	d.rigMode = qt.NewQComboBox2()
+	d.rigMode.AddItem(rigModeNoneLabel)
+	d.rigMode.AddItem(rigModeManagedLabel)
+	d.rigMode.AddItem(rigModeExternalLabel)
+	d.rigMode.AddItem(rigModeXMLRPCLabel)
+	d.rigMode.SetCurrentText(rigModeLabel(cfg.RigMode))
+
+	d.rigAddr = qt.NewQLineEdit3(cfg.RigAddress)
+	d.rigPTT = qt.NewQCheckBox3("PTT via rig")
+	d.rigPTT.SetChecked(cfg.RigPTT)
+
+	d.rigForm.AddRow3("Mode", d.rigMode.QWidget)
+	d.rigForm.AddRow3("Address", d.rigAddr.QWidget)
+
+	d.rigManaged = qt.NewQGroupBox3("Hamlib rigctld")
+	managedForm := qt.NewQFormLayout2()
+	d.rigManaged.QWidget.SetLayout(managedForm.QLayout)
+
+	d.rigFilter = qt.NewQLineEdit2()
+	d.rigFilter.SetPlaceholderText("Filter by manufacturer, model, or ID")
+	d.rigModel = qt.NewQComboBox2()
+	d.rigModel.SetEditable(true)
+	d.rigModel.SetInsertPolicy(qt.QComboBox__NoInsert)
+	d.rigModel.SetMaxVisibleItems(16)
+	d.rigModelID = qt.NewQLineEdit2()
+	d.rigModelID.SetPlaceholderText("Numeric Hamlib model ID")
+	if cfg.RigModel > 0 {
+		d.rigModelID.SetText(strconv.Itoa(cfg.RigModel))
+	}
+
+	deviceRow := qt.NewQWidget2()
+	deviceLayout := qt.NewQHBoxLayout(deviceRow)
+	deviceRow.SetLayout(deviceLayout.QLayout)
+	d.rigDevice = qt.NewQComboBox2()
+	d.rigDevice.SetEditable(true)
+	d.rigDevice.SetInsertPolicy(qt.QComboBox__NoInsert)
+	refreshPorts := qt.NewQPushButton3("Refresh")
+	deviceLayout.AddWidget(d.rigDevice.QWidget)
+	deviceLayout.AddWidget(refreshPorts.QWidget)
+
+	d.rigBaud = qt.NewQComboBox2()
+	d.rigBaud.SetEditable(true)
+	d.rigBaud.SetInsertPolicy(qt.QComboBox__NoInsert)
+	d.rigBaud.AddItems(config.RigBaudRates)
+	if cfg.RigBaud != "" {
+		d.rigBaud.SetCurrentText(cfg.RigBaud)
+	} else {
+		d.rigBaud.SetCurrentText(config.DefaultRigBaud)
+	}
+
+	d.rigPTTMethod = qt.NewQComboBox2()
+	d.rigPTTMethod.AddItems(config.RigPTTMethods)
+	d.rigPTTMethod.SetCurrentText(config.RigPTTMethodLabel(cfg.RigPTTMethod))
+	d.rigPTTPort = qt.NewQLineEdit3(cfg.RigPTTPort)
+	d.rigPTTPort.SetPlaceholderText("Same as CAT port when blank")
+
+	d.rigctldPath = qt.NewQLineEdit3(cfg.RigctldPath)
+	d.rigctldPath.SetPlaceholderText(config.DefaultRigctldPath)
+	port := cfg.RigctldPort
+	if port <= 0 {
+		port = config.DefaultRigctldPort
+	}
+	d.rigctldPort = qt.NewQLineEdit3(strconv.Itoa(port))
+	d.rigctldArgs = qt.NewQLineEdit3(cfg.RigctldArgs)
+	d.rigctldArgs.SetPlaceholderText("Optional extra rigctld arguments")
+
+	d.rigInitBtn = qt.NewQPushButton3("Initialize")
+	d.rigStatus = qt.NewQLabel3("")
+	d.rigStatus.SetWordWrap(true)
+
+	managedForm.AddRow3("Filter", d.rigFilter.QWidget)
+	managedForm.AddRow3("Rig Model", d.rigModel.QWidget)
+	managedForm.AddRow3("Model ID", d.rigModelID.QWidget)
+	managedForm.AddRow3("Serial Device", deviceRow)
+	managedForm.AddRow3("Baud Rate", d.rigBaud.QWidget)
+	managedForm.AddRow3("PTT Method", d.rigPTTMethod.QWidget)
+	managedForm.AddRow3("PTT Port", d.rigPTTPort.QWidget)
+	managedForm.AddRow3("rigctld Path", d.rigctldPath.QWidget)
+	managedForm.AddRow3("TCP Port", d.rigctldPort.QWidget)
+	managedForm.AddRow3("Extra Arguments", d.rigctldArgs.QWidget)
+	managedForm.AddRow3("Initialize", d.rigInitBtn.QWidget)
+	managedForm.AddRowWithWidget(d.rigStatus.QWidget)
+
+	d.rigForm.AddRowWithWidget(d.rigManaged.QWidget)
+	d.rigForm.AddRow3("PTT", d.rigPTT.QWidget)
+	parent.AddWidget(rigBox.QWidget)
+
+	d.reloadRigModels()
+	d.reloadSerialPorts(cfg.RigDevice)
+	d.selectRigModel(cfg.RigModel)
+	d.updateRigModeVisibility(d.rigMode.CurrentText())
+
+	d.rigMode.OnCurrentTextChanged(func(text string) {
+		d.updateRigModeVisibility(text)
+		if strings.TrimSpace(d.rigAddr.Text()) != "" &&
+			d.rigAddr.Text() != config.DefaultRigctldAddress &&
+			d.rigAddr.Text() != config.DefaultXMLRPCAddress {
+			return
+		}
+		switch text {
+		case rigModeExternalLabel:
+			d.rigAddr.SetText(config.DefaultRigctldAddress)
+			d.rigAddr.SetPlaceholderText(config.DefaultRigctldAddress)
+		case rigModeXMLRPCLabel:
+			d.rigAddr.SetText(config.DefaultXMLRPCAddress)
+			d.rigAddr.SetPlaceholderText(config.DefaultXMLRPCAddress)
+		default:
+			if text == rigModeNoneLabel {
+				d.rigAddr.SetText("")
+			}
+		}
+	})
+	d.rigFilter.OnTextChanged(func(string) { d.applyRigModelFilter() })
+	d.rigModel.OnCurrentTextChanged(func(text string) {
+		if id := parseRigModelID(text); id > 0 {
+			d.rigModelID.SetText(strconv.Itoa(id))
+		}
+	})
+	d.rigModelID.OnEditingFinished(func() {
+		if id, err := strconv.Atoi(strings.TrimSpace(d.rigModelID.Text())); err == nil {
+			d.selectRigModel(id)
+		}
+	})
+	refreshPorts.OnClicked(func() { d.reloadSerialPorts(d.rigDevice.CurrentText()) })
+	d.rigctldPath.OnEditingFinished(d.reloadRigModels)
+	d.rigInitBtn.OnClicked(d.initializeRig)
+}
+
+func (d *settingsDialog) updateRigModeVisibility(mode string) {
+	managed := mode == rigModeManagedLabel
+	external := mode == rigModeExternalLabel || mode == rigModeXMLRPCLabel
+	d.rigManaged.SetVisible(managed)
+	d.rigForm.SetRowVisible2(d.rigAddr.QWidget, external)
+	d.rigPTT.SetVisible(mode != rigModeNoneLabel)
+	d.rigForm.SetRowVisible2(d.rigPTT.QWidget, mode != rigModeNoneLabel)
+	if mode == rigModeXMLRPCLabel {
+		d.rigAddr.SetPlaceholderText(config.DefaultXMLRPCAddress)
+	} else {
+		d.rigAddr.SetPlaceholderText(config.DefaultRigctldAddress)
+	}
+}
+
+func (d *settingsDialog) reloadRigModels() {
+	path := strings.TrimSpace(d.rigctldPath.Text())
+	if path == "" {
+		path = config.DefaultRigctldPath
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	models, err := rig.ListModels(ctx, path)
+	d.rigModels = models
+	d.applyRigModelFilter()
+	if err != nil {
+		d.rigStatus.SetText(err.Error() + " You can still type a numeric model ID.")
+		return
+	}
+	if d.rigStatus.Text() == "" || strings.Contains(d.rigStatus.Text(), "rigctld") {
+		d.rigStatus.SetText(fmt.Sprintf("Loaded %d Hamlib models from %s.", len(models), path))
+	}
+}
+
+func (d *settingsDialog) applyRigModelFilter() {
+	currentID := parseRigModelID(d.rigModel.CurrentText())
+	if currentID == 0 {
+		currentID, _ = strconv.Atoi(strings.TrimSpace(d.rigModelID.Text()))
+	}
+	filtered := rig.FilterModels(d.rigModels, d.rigFilter.Text())
+	d.rigModel.Clear()
+	for _, model := range filtered {
+		d.rigModel.AddItem(model.Label())
+	}
+	d.selectRigModel(currentID)
+}
+
+func (d *settingsDialog) selectRigModel(id int) {
+	if id <= 0 {
+		return
+	}
+	d.rigModelID.SetText(strconv.Itoa(id))
+	for i := 0; i < d.rigModel.Count(); i++ {
+		if parseRigModelID(d.rigModel.ItemText(i)) == id {
+			d.rigModel.SetCurrentIndex(i)
+			return
+		}
+	}
+	d.rigModel.SetEditText(strconv.Itoa(id))
+}
+
+func (d *settingsDialog) reloadSerialPorts(selected string) {
+	selected = strings.TrimSpace(selected)
+	ports := rig.DiscoverSerialPorts()
+	d.rigDevice.Clear()
+	for _, port := range ports {
+		d.rigDevice.AddItem(port)
+	}
+	if selected != "" {
+		if idx := d.rigDevice.FindText(selected); idx >= 0 {
+			d.rigDevice.SetCurrentIndex(idx)
+		} else {
+			d.rigDevice.SetEditText(selected)
+		}
+		return
+	}
+	if d.rigDevice.Count() > 0 {
+		d.rigDevice.SetCurrentIndex(0)
+	}
+}
+
+func (d *settingsDialog) initializeRig() {
+	if d.onInitialize == nil {
+		d.rigStatus.SetText("Initialize is not available.")
+		return
+	}
+	cfg := d.config()
+	d.rigStatus.SetText("Initializing rig control...")
+	d.rigInitBtn.SetEnabled(false)
+	go func() {
+		msg, err := d.onInitialize(cfg)
+		mainthread.Start(func() {
+			d.rigInitBtn.SetEnabled(true)
+			if err != nil {
+				d.rigStatus.SetText(err.Error())
+				return
+			}
+			d.rigStatus.SetText(msg)
+		})
+	}()
+}
+
 func (d *settingsDialog) Exec() int {
 	return d.dialog.Exec()
 }
 
 func (d *settingsDialog) config() config.Config {
-	mode := config.RigModeNone
-	switch d.rigMode.CurrentText() {
-	case "rigctld":
-		mode = config.RigModeRigctld
-	case "XML-RPC":
-		mode = config.RigModeXMLRPC
-	}
+	mode := rigModeFromLabel(d.rigMode.CurrentText())
 	ardopMode := config.ARDOPModeExternal
 	if d.ardopMode.CurrentText() == "Managed gardop" {
 		ardopMode = config.ARDOPModeGardop
 	}
 	delay, _ := strconv.Atoi(strings.TrimSpace(d.gardopDelay.Text()))
+	modelID, _ := strconv.Atoi(strings.TrimSpace(d.rigModelID.Text()))
+	if modelID <= 0 {
+		modelID = parseRigModelID(d.rigModel.CurrentText())
+	}
+	port, _ := strconv.Atoi(strings.TrimSpace(d.rigctldPort.Text()))
+	addr := d.rigAddr.Text()
+	if mode == config.RigModeHamlibManaged {
+		if port <= 0 {
+			port = config.DefaultRigctldPort
+		}
+		addr = config.ManagedRigctldAddress(port)
+	}
 	return config.Config{
 		Callsign:         d.call.Text(),
 		Password:         d.password.Text(),
@@ -255,10 +497,72 @@ func (d *settingsDialog) config() config.Config {
 		IonLinkPath:      d.ionPath.Text(),
 		IonLinkFlags:     d.ionFlags.Text(),
 		RigMode:          mode,
-		RigAddress:       d.rigAddr.Text(),
+		RigAddress:       addr,
 		RigPTT:           d.rigPTT.IsChecked(),
+		RigctldPath:      d.rigctldPath.Text(),
+		RigModel:         modelID,
+		RigDevice:        comboText(d.rigDevice),
+		RigBaud:          comboText(d.rigBaud),
+		RigPTTMethod:     config.RigPTTMethodFromLabel(d.rigPTTMethod.CurrentText()),
+		RigPTTPort:       d.rigPTTPort.Text(),
+		RigctldPort:      port,
+		RigctldArgs:      d.rigctldArgs.Text(),
 		PropEngine:       propEngineFromLabel(d.propEngine.CurrentText()),
 	}.Normalize()
+}
+
+func comboText(box *qt.QComboBox) string {
+	if box == nil {
+		return ""
+	}
+	if box.IsEditable() {
+		if edit := box.LineEdit(); edit != nil {
+			return edit.Text()
+		}
+	}
+	return box.CurrentText()
+}
+
+func parseRigModelID(text string) int {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return 0
+	}
+	fields := strings.Fields(text)
+	if id, err := strconv.Atoi(fields[0]); err == nil && id > 0 {
+		return id
+	}
+	id, _ := strconv.Atoi(text)
+	if id > 0 {
+		return id
+	}
+	return 0
+}
+
+func rigModeLabel(mode string) string {
+	switch mode {
+	case config.RigModeHamlibManaged:
+		return rigModeManagedLabel
+	case config.RigModeRigctld:
+		return rigModeExternalLabel
+	case config.RigModeXMLRPC:
+		return rigModeXMLRPCLabel
+	default:
+		return rigModeNoneLabel
+	}
+}
+
+func rigModeFromLabel(label string) string {
+	switch label {
+	case rigModeManagedLabel:
+		return config.RigModeHamlibManaged
+	case rigModeExternalLabel:
+		return config.RigModeRigctld
+	case rigModeXMLRPCLabel:
+		return config.RigModeXMLRPC
+	default:
+		return config.RigModeNone
+	}
 }
 
 func propEngineFromLabel(label string) string {

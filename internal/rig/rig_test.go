@@ -31,6 +31,14 @@ func TestOpenModes(t *testing.T) {
 		t.Fatalf("rigctld: got %T", c)
 	}
 
+	c, err = Open("hamlib-managed", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c.(*Rigctld); !ok {
+		t.Fatalf("hamlib-managed: got %T", c)
+	}
+
 	c, err = Open("flrig", "http://radio.local:12345")
 	if err != nil {
 		t.Fatal(err)
@@ -89,6 +97,13 @@ func TestRigctldAgainstMock(t *testing.T) {
 	}
 	if hz != 7073500 {
 		t.Fatalf("freq = %d, want 7073500", hz)
+	}
+	mode, passband, err := rig.GetMode(ctx)
+	if err != nil {
+		t.Fatalf("GetMode: %v", err)
+	}
+	if mode != "USB" || passband != 2400 {
+		t.Fatalf("mode = %s %d, want USB 2400", mode, passband)
 	}
 	if err := rig.SetPTT(ctx, true); err != nil {
 		t.Fatalf("SetPTT on: %v", err)
@@ -170,6 +185,8 @@ func serveRigctld(t *testing.T, ln net.Listener, state *mockRig) {
 					fmt.Fprint(conn, "RPRT 0\n")
 				case line == "f":
 					fmt.Fprintf(conn, "%d\n", state.frequency())
+				case line == "m":
+					fmt.Fprint(conn, "USB\n2400\n")
 				case strings.HasPrefix(line, "T "):
 					state.setPTT(strings.HasSuffix(line, "1"))
 					fmt.Fprint(conn, "RPRT 0\n")

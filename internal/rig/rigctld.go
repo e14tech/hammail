@@ -46,6 +46,22 @@ func (r *Rigctld) GetFrequencyHz(ctx context.Context) (int64, error) {
 	return int64(hz + 0.5), nil
 }
 
+// GetMode queries the current mode and passband in Hertz.
+func (r *Rigctld) GetMode(ctx context.Context) (string, int, error) {
+	lines, err := r.commandLines(ctx, "m", 2, true)
+	if err != nil {
+		return "", 0, err
+	}
+	mode := strings.TrimSpace(lines[0])
+	passband := 0
+	if len(lines) > 1 {
+		if n, convErr := strconv.Atoi(strings.TrimSpace(lines[1])); convErr == nil {
+			passband = n
+		}
+	}
+	return mode, passband, nil
+}
+
 func (r *Rigctld) SetPTT(ctx context.Context, on bool) error {
 	v := 0
 	if on {
@@ -62,11 +78,22 @@ func (r *Rigctld) Close() error {
 }
 
 func (r *Rigctld) command(ctx context.Context, cmd string, wantValue bool) (string, error) {
+	lines, err := r.commandLines(ctx, cmd, 1, wantValue)
+	if err != nil {
+		return "", err
+	}
+	if !wantValue {
+		return "", nil
+	}
+	return lines[0], nil
+}
+
+func (r *Rigctld) commandLines(ctx context.Context, cmd string, n int, wantValue bool) ([]string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	if err := r.connectLocked(ctx); err != nil {
-		return "", err
+		return nil, err
 	}
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = r.conn.SetDeadline(deadline)
@@ -76,22 +103,32 @@ func (r *Rigctld) command(ctx context.Context, cmd string, wantValue bool) (stri
 
 	if _, err := fmt.Fprintf(r.conn, "%s\n", cmd); err != nil {
 		_ = r.closeLocked()
-		return "", fmt.Errorf("rigctld write: %w", err)
+		return nil, fmt.Errorf("rigctld write: %w", err)
 	}
 
-	line, err := r.rd.ReadString('\n')
-	if err != nil {
-		_ = r.closeLocked()
-		return "", fmt.Errorf("rigctld read: %w", err)
+	if n < 1 {
+		n = 1
 	}
-	line = strings.TrimSpace(line)
-	if wantValue {
-		if strings.HasPrefix(line, "RPRT ") {
-			return "", parseRPRT(line)
+	lines := make([]string, 0, n)
+	for i := 0; i < n; i++ {
+		line, err := r.rd.ReadString('\n')
+		if err != nil {
+			_ = r.closeLocked()
+			return nil, fmt.Errorf("rigctld read: %w", err)
 		}
-		return line, nil
+		line = strings.TrimSpace(line)
+		if !wantValue || strings.HasPrefix(line, "RPRT ") {
+			if err := parseRPRT(line); err != nil {
+				return nil, err
+			}
+			if !wantValue {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("rigctld unexpected reply %q", line)
+		}
+		lines = append(lines, line)
 	}
-	return "", parseRPRT(line)
+	return lines, nil
 }
 
 func (r *Rigctld) connectLocked(ctx context.Context) error {

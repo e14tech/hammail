@@ -37,6 +37,12 @@ func TestLoadMissingFileReturnsDefaults(t *testing.T) {
 	if cfg.RigMode != RigModeNone {
 		t.Errorf("RigMode = %q, want %q", cfg.RigMode, RigModeNone)
 	}
+	if cfg.RigctldPath != DefaultRigctldPath {
+		t.Errorf("RigctldPath = %q, want %q", cfg.RigctldPath, DefaultRigctldPath)
+	}
+	if cfg.RigctldPort != DefaultRigctldPort {
+		t.Errorf("RigctldPort = %d, want %d", cfg.RigctldPort, DefaultRigctldPort)
+	}
 	if cfg.PropEngine != PropEngineBuiltin {
 		t.Errorf("PropEngine = %q, want %q", cfg.PropEngine, PropEngineBuiltin)
 	}
@@ -347,5 +353,119 @@ func TestRigAddressDefaults(t *testing.T) {
 	cfg = Config{RigMode: "xmlrpc"}.Normalize()
 	if cfg.RigAddress != DefaultXMLRPCAddress {
 		t.Fatalf("xmlrpc address = %q", cfg.RigAddress)
+	}
+	cfg = Config{RigMode: "hamlib-managed", RigctldPort: 4533}.Normalize()
+	if cfg.RigAddress != "127.0.0.1:4533" {
+		t.Fatalf("managed address = %q", cfg.RigAddress)
+	}
+}
+
+func TestMigrateLegacyRigctldAndXMLRPCStayExternal(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	legacy := []byte(`{
+  "callsign": "W1AW",
+  "password": "pw",
+  "rig_mode": "rigctld",
+  "rig_address": "192.168.1.20:4532",
+  "rig_ptt": true
+}
+`)
+	if err := os.WriteFile(path, legacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom: %v", err)
+	}
+	if got.RigMode != RigModeRigctld {
+		t.Fatalf("RigMode = %q, want external rigctld", got.RigMode)
+	}
+	if got.RigAddress != "192.168.1.20:4532" {
+		t.Fatalf("RigAddress = %q", got.RigAddress)
+	}
+	if !got.RigPTT {
+		t.Fatal("expected rig PTT preserved")
+	}
+	if got.ManagedHamlib() {
+		t.Fatal("legacy rigctld config should stay external")
+	}
+	if got.RigctldPath != DefaultRigctldPath || got.RigctldPort != DefaultRigctldPort {
+		t.Fatalf("managed defaults = %q %d", got.RigctldPath, got.RigctldPort)
+	}
+
+	xmlrpc := []byte(`{
+  "callsign": "W1AW",
+  "rig_mode": "xmlrpc",
+  "rig_address": "http://radio.local:12345"
+}
+`)
+	if err := os.WriteFile(path, xmlrpc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err = LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom xmlrpc: %v", err)
+	}
+	if got.RigMode != RigModeXMLRPC || got.RigAddress != "http://radio.local:12345" {
+		t.Fatalf("xmlrpc config = %+v", got)
+	}
+}
+
+func TestManagedHamlibRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	in := Config{
+		Callsign:     "N0CALL",
+		Password:     "pw",
+		RigMode:      "hamlib-managed",
+		RigPTT:       true,
+		RigctldPath:  " /usr/bin/rigctld ",
+		RigModel:     3073,
+		RigDevice:    " /dev/ttyUSB0 ",
+		RigBaud:      "115200",
+		RigPTTMethod: "RTS",
+		RigPTTPort:   " /dev/ttyUSB1 ",
+		RigctldPort:  4533,
+		RigctldArgs:  " -vvvv ",
+	}
+	if err := in.SaveTo(path); err != nil {
+		t.Fatalf("SaveTo: %v", err)
+	}
+	got, err := LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom: %v", err)
+	}
+	if got.RigMode != RigModeHamlibManaged {
+		t.Fatalf("RigMode = %q", got.RigMode)
+	}
+	if !got.ManagedHamlib() || !got.RigEnabled() {
+		t.Fatal("expected managed Hamlib enabled")
+	}
+	if got.RigAddress != "127.0.0.1:4533" {
+		t.Fatalf("RigAddress = %q", got.RigAddress)
+	}
+	if got.RigctldPath != "/usr/bin/rigctld" || got.RigModel != 3073 {
+		t.Fatalf("managed path/model = %q %d", got.RigctldPath, got.RigModel)
+	}
+	if got.RigDevice != "/dev/ttyUSB0" || got.RigBaud != "115200" {
+		t.Fatalf("device/baud = %q %q", got.RigDevice, got.RigBaud)
+	}
+	if got.RigPTTMethod != RigPTTMethodRTS || got.RigPTTPort != "/dev/ttyUSB1" {
+		t.Fatalf("ptt = %q %q", got.RigPTTMethod, got.RigPTTPort)
+	}
+	if got.RigctldArgs != "-vvvv" {
+		t.Fatalf("RigctldArgs = %q", got.RigctldArgs)
+	}
+}
+
+func TestValidateManagedHamlibRequiresModel(t *testing.T) {
+	cfg := Config{Callsign: "N0CALL", RigMode: RigModeHamlibManaged}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected managed Hamlib model error")
+	}
+	cfg.RigModel = 3073
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
 	}
 }

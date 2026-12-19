@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/mainthread"
@@ -59,6 +60,9 @@ type App struct {
 	sessionCancel context.CancelFunc
 	sessionDlg    *sessionDialog
 	managedStop   func()
+
+	rigMu  sync.Mutex
+	rigMgr *rig.Manager
 }
 
 // New loads configuration, opens the mailbox, and builds the main window.
@@ -82,11 +86,15 @@ func New() (*App, error) {
 		cfg:           cfg,
 		store:         store,
 		currentFolder: mailstore.Inbox,
+		rigMgr:        &rig.Manager{},
 	}
 	a.build()
 	a.refresh()
 	if len(cfg.MissingConnectFields()) > 0 {
 		a.status.ShowMessage("Set callsign and Winlink password in Settings before connecting")
+	}
+	if cfg.ManagedHamlib() {
+		go a.startManagedRigOnLaunch()
 	}
 	return a, nil
 }
@@ -193,6 +201,7 @@ func (a *App) build() {
 	a.status.ShowMessage("Ready")
 	a.window.OnCloseEvent(func(super func(event *qt.QCloseEvent), event *qt.QCloseEvent) {
 		a.shutdownSession()
+		a.stopManagedRig()
 		super(event)
 	})
 }
@@ -618,17 +627,20 @@ func (a *App) openCompose(initial mailstore.Compose) {
 }
 
 func (a *App) openSettings() {
-	dlg := newSettingsDialog(a.window.QWidget, a.cfg)
+	dlg := newSettingsDialog(a.window.QWidget, a.cfg, a.initializeManagedRig)
 	if dlg.Exec() != int(qt.QDialog__Accepted) {
+		a.restoreManagedRig()
 		return
 	}
 	next := dlg.config()
 	if err := next.Validate(); err != nil {
 		a.errorBox("Settings", err.Error())
+		a.restoreManagedRig()
 		return
 	}
 	if err := next.Save(); err != nil {
 		a.errorBox("Settings", err.Error())
+		a.restoreManagedRig()
 		return
 	}
 	if next.MailboxDir != a.cfg.MailboxDir {
@@ -642,6 +654,7 @@ func (a *App) openSettings() {
 	a.cfg = next
 	a.refresh()
 	a.status.ShowMessage("Settings saved")
+	go a.applyManagedRigFromConfig(next, true)
 }
 
 func (a *App) connectTelnet() {
@@ -745,6 +758,18 @@ func (a *App) connectRadio(transport string) {
 	go func() {
 		var controller rig.Controller = rig.Noop{}
 		if cfg.RigEnabled() {
+			if cfg.ManagedHamlib() {
+				if startErr := a.ensureManagedRig(ctx, cfg); startErr != nil {
+					mainthread.Start(func() {
+						a.sessionMu.Lock()
+						a.sessionCancel = nil
+						a.sessionMu.Unlock()
+						a.setConnectEnabled(true)
+						dlg.finish(startErr)
+					})
+					return
+				}
+			}
 			opened, openErr := rig.Open(cfg.RigMode, cfg.RigAddress)
 			if openErr != nil {
 				mainthread.Start(func() {
@@ -872,6 +897,98 @@ func (a *App) runIonLinkSession(ctx context.Context, cfg config.Config, store *m
 		},
 	})
 	return err
+}
+
+func (a *App) startManagedRigOnLaunch() {
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	if err := a.ensureManagedRig(ctx, a.cfg); err != nil {
+		mainthread.Start(func() {
+			a.status.ShowMessage("Managed Hamlib: " + err.Error())
+		})
+		return
+	}
+	mainthread.Start(func() {
+		a.status.ShowMessage("Managed rigctld listening on " + a.cfg.RigAddress)
+	})
+}
+
+func (a *App) initializeManagedRig(cfg config.Config) (string, error) {
+	cfg = cfg.Normalize()
+	if !cfg.ManagedHamlib() {
+		return "", fmt.Errorf("Initialize is available for Hamlib (Managed)")
+	}
+	if err := cfg.Validate(); err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	if err := a.ensureManagedRig(ctx, cfg); err != nil {
+		return "", err
+	}
+	result, err := rig.ProbeRigctld(ctx, cfg.RigAddress)
+	if err != nil {
+		return "", fmt.Errorf("rigctld started, but frequency/mode query failed: %w", err)
+	}
+	return "Rig control ready: " + result.Summary(), nil
+}
+
+func (a *App) applyManagedRigFromConfig(cfg config.Config, report bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	err := a.ensureManagedRig(ctx, cfg)
+	if !report {
+		return
+	}
+	mainthread.Start(func() {
+		if err != nil {
+			a.status.ShowMessage("Managed Hamlib: " + err.Error())
+			return
+		}
+		if cfg.ManagedHamlib() {
+			a.status.ShowMessage("Managed rigctld listening on " + cfg.RigAddress)
+		}
+	})
+}
+
+func (a *App) restoreManagedRig() {
+	go a.applyManagedRigFromConfig(a.cfg, false)
+}
+
+func (a *App) ensureManagedRig(ctx context.Context, cfg config.Config) error {
+	cfg = cfg.Normalize()
+	a.rigMu.Lock()
+	defer a.rigMu.Unlock()
+	if a.rigMgr == nil {
+		a.rigMgr = &rig.Manager{}
+	}
+	if !cfg.ManagedHamlib() {
+		return a.rigMgr.Stop()
+	}
+	return a.rigMgr.Apply(ctx, managedRigFromConfig(cfg))
+}
+
+func (a *App) stopManagedRig() {
+	a.rigMu.Lock()
+	mgr := a.rigMgr
+	a.rigMu.Unlock()
+	if mgr != nil {
+		_ = mgr.Stop()
+	}
+}
+
+func managedRigFromConfig(cfg config.Config) rig.ManagedConfig {
+	cfg = cfg.Normalize()
+	return rig.ManagedConfig{
+		Path:      cfg.RigctldPath,
+		Model:     cfg.RigModel,
+		Device:    cfg.RigDevice,
+		Baud:      cfg.RigBaud,
+		PTTMethod: cfg.RigPTTMethod,
+		PTTPort:   cfg.RigPTTPort,
+		Port:      cfg.RigctldPort,
+		ExtraArgs: cfg.RigctldArgs,
+	}
 }
 
 func (a *App) shutdownSession() {

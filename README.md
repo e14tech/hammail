@@ -6,7 +6,7 @@ It is a Qt 6 GUI application written in Go. Mailbox, configuration, session, rig
 
 ## Architecture
 
-- **Go** application logic (`internal/config`, `internal/mailstore`, `internal/session`, `internal/rig`, `internal/rmslist`, `internal/prop`, `internal/ionlink`, `internal/tnc`)
+- **Go** application logic (`internal/config`, `internal/mailstore`, `internal/session`, `internal/rig`, `internal/rmslist`, `internal/prop`, `internal/ionlink`, `internal/tnc`). Rig control uses Hamlib's `rigctld` TCP protocol and can supervise a local `rigctld` process; it does not use CGO `libhamlib`.
 - **[wl2k-go](https://github.com/la5nta/wl2k-go)** as a library for the Winlink B2F protocol, Telnet transport, ARDOP TNC host protocol, and Pat-compatible mailbox directories (`in`, `out`, `sent`, `archive`)
 - **[miqt](https://github.com/mappu/miqt)** Qt 6 bindings (`github.com/mappu/miqt/qt6`) for the native desktop UI
 
@@ -26,7 +26,7 @@ The default HF path model is a standard-library-only estimator in `internal/prop
 - `pkg-config`
 - For ARDOP: a running ARDOP TNC such as [`ardopcf`](https://github.com/pflarue/ardop) (Linux) or [`gardop`](https://github.com/e14tech/gardop) (macOS/Linux/FreeBSD), listening on the standard host TCP ports. HamMail can also auto-launch a local `gardop` binary.
 - For IonLink: a running [`ionlink`](https://github.com/e14tech/ionlink) TCP TNC on command port `8300` and data port `8301`, or a local `ionlink` binary that HamMail can auto-launch
-- Optional rig control: Hamlib `rigctld`, or an XML-RPC server such as `flrig` or `wfview`
+- Optional rig control: Hamlib `rigctld` (HamMail can auto-launch and manage a local daemon), an already-running external `rigctld`, or an XML-RPC server such as `flrig` or `wfview`
 - Optional HF prediction: [`voacapl`](https://github.com/jawatson/voacapl) plus an `itshfbc` data directory
 
 ## Build
@@ -48,7 +48,7 @@ go test -race ./internal/config/... ./internal/mailstore/... ./internal/session/
 Debian / Ubuntu:
 
 ```bash
-sudo apt install golang-go qt6-base-dev pkg-config build-essential
+sudo apt install golang-go qt6-base-dev pkg-config build-essential libhamlib-utils
 go build -o hammail ./cmd/hammail
 ```
 
@@ -57,7 +57,7 @@ Use a current Go toolchain if the distribution package is older than 1.24.
 Fedora:
 
 ```bash
-sudo dnf install golang qt6-qtbase-devel pkgconf gcc-c++
+sudo dnf install golang qt6-qtbase-devel pkgconf gcc-c++ hamlib
 go build -o hammail ./cmd/hammail
 ```
 
@@ -87,7 +87,7 @@ go build -o hammail ./cmd/hammail
 Install Go, Qt 6, and `pkg-config` with Homebrew:
 
 ```bash
-brew install go qtbase pkg-config
+brew install go qtbase pkg-config hamlib
 export PKG_CONFIG_PATH="$(brew --prefix qtbase)/lib/pkgconfig:${PKG_CONFIG_PATH}"
 go build -o hammail ./cmd/hammail
 ```
@@ -218,10 +218,36 @@ These numbers are operating aids for channel selection. They are not a substitut
 **Settings → Rig Control** selects how HamMail talks to the radio:
 
 - **None**: no CAT control. Use this with VOX, or when the TNC manages PTT itself.
-- **rigctld**: Hamlib TCP protocol, default `127.0.0.1:4532`
-- **XML-RPC**: XML-RPC over HTTP, default `http://127.0.0.1:12345`. Any compatible endpoint URL can be entered, including `flrig` and `wfview`.
+- **Hamlib (Managed)**: fldigi-style local rig setup. HamMail launches and supervises `rigctld` for you.
+- **Hamlib (External rigctld)**: Hamlib TCP protocol to an already-running daemon, default `127.0.0.1:4532`. Previously saved `rigctld` configs continue to use this mode.
+- **XML-RPC (flrig / generic)**: XML-RPC over HTTP, default `http://127.0.0.1:12345`. Any compatible endpoint URL can be entered, including `flrig` and `wfview`.
 
 **PTT via rig** sends PTT on and off through the selected rig controller during the ARDOP session. Leave it off when the TNC, a sound-card interface, or VOX already keys the radio.
+
+### Hamlib (Managed)
+
+Managed Hamlib needs the Hamlib utilities installed so `rigctld` is on `PATH` (or set an explicit binary path). HamMail talks to that daemon over TCP and does not link `libhamlib`.
+
+In **Settings → Rig Control → Hamlib (Managed)**:
+
+- **Filter** / **Rig Model**: searchable list populated from `rigctld --list` (model ID, manufacturer, and model name)
+- **Model ID**: numeric fallback if `rigctld` is not installed yet, or if you prefer to type the Hamlib ID
+- **Serial Device**: auto-detected ports (`/dev/serial/by-id/*`, `/dev/ttyUSB*`, and `/dev/ttyACM*` on Linux; `/dev/cu.*` on macOS), editable for custom paths, with **Refresh**
+- **Baud Rate**: `Default`, `1200`, `2400`, `4800`, `9600`, `19200`, `38400`, `57600`, `115200`, or a typed value
+- **PTT Method**: `CAT (Rig)`, `RTS`, `DTR`, or `None`
+- **PTT Port**: optional separate PTT device; leave blank to use the CAT port
+- **rigctld Path**: default `rigctld` on `PATH`
+- **TCP Port**: default `4532`; the managed daemon listens on `127.0.0.1` only
+- **Extra Arguments**: optional additional `rigctld` flags
+- **Initialize**: starts or restarts the managed daemon, connects with HamMail's existing rigctld TCP client, and queries frequency and mode
+
+HamMail starts managed `rigctld` when the application launches with this mode saved, restarts it when those settings change, and stops it when you switch away from Managed Hamlib or quit. If `rigctld` is missing, Settings and the status bar report that Hamlib needs to be installed.
+
+A typical managed launch looks like:
+
+```bash
+rigctld -m 3073 -t 4532 -T 127.0.0.1 -r /dev/ttyUSB0 -s 115200 -P RIG
+```
 
 ## Mailbox layout
 
