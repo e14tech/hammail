@@ -28,7 +28,7 @@ type TNC struct {
 
 	data *tncConn
 
-	in      broadcaster
+	in      *broadcaster
 	out     chan<- string
 	dataOut chan<- []byte
 	dataIn  chan []byte
@@ -393,7 +393,9 @@ func (tnc *TNC) close() {
 		tnc.eof()
 		tnc.closeSockets()
 
-		tnc.in.Close()
+		if tnc.in != nil {
+			tnc.in.Close()
+		}
 
 		// no need for a finalizer anymore
 		runtime.SetFinalizer(tnc, nil)

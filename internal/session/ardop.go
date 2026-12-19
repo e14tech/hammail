@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/la5nta/wl2k-go/transport"
-	"github.com/la5nta/wl2k-go/transport/ardop"
 
+	"github.com/e14tech/hammail/internal/ardop"
 	"github.com/e14tech/hammail/internal/rig"
 )
 

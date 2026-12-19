@@ -65,10 +65,10 @@ type broadcaster struct {
 	closeOnce sync.Once
 }
 
-func newBroadcaster() broadcaster {
+func newBroadcaster() *broadcaster {
 	receivers := make([]receiver, 0, 1)
 
-	b := broadcaster{
+	b := &broadcaster{
 		msgs:     make(chan ctrlMsg),
 		register: make(chan receiver),
 		closed:   make(chan struct{}),

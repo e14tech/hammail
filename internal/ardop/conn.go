@@ -22,7 +22,7 @@ type tncConn struct {
 	dataOut  chan<- []byte
 	dataIn   <-chan []byte
 	eofChan  chan struct{}
-	ctrlIn   broadcaster
+	ctrlIn   *broadcaster
 	isTCP    bool
 	onClose  []func() error
 
