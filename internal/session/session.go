@@ -12,11 +12,13 @@ import (
 
 	"github.com/la5nta/wl2k-go/fbb"
 	"github.com/la5nta/wl2k-go/transport/telnet"
+
+	"github.com/e14tech/hammail/internal/config"
 )
 
 const (
 	appName    = "hammail"
-	appVersion = "0.1"
+	appVersion = "0.2"
 )
 
 // Kind classifies a session status event.
@@ -138,7 +140,7 @@ func (opt Options) normalized() Options {
 		opt.TargetCall = telnet.CMSTargetCall
 	}
 	if opt.Address == "" {
-		opt.Address = telnet.CMSAddress
+		opt.Address = config.DefaultCMSAddress
 	}
 	if opt.Dialer == nil {
 		opt.Dialer = TelnetDialer{}

@@ -150,14 +150,24 @@ func (s *Store) Read(folder Folder, mid string) (Detail, error) {
 
 // MarkRead clears the unread flag on a message.
 func (s *Store) MarkRead(folder Folder, mid string) error {
+	return s.SetUnread(folder, mid, false)
+}
+
+// MarkUnread sets the unread flag on a message.
+func (s *Store) MarkUnread(folder Folder, mid string) error {
+	return s.SetUnread(folder, mid, true)
+}
+
+// SetUnread persists the read/unread flag for a message.
+func (s *Store) SetUnread(folder Folder, mid string, unread bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	msg, err := s.find(folder, mid)
 	if err != nil {
 		return err
 	}
-	if err := mailbox.SetUnread(msg, false); err != nil {
-		return fmt.Errorf("mark read: %w", err)
+	if err := mailbox.SetUnread(msg, unread); err != nil {
+		return fmt.Errorf("set unread: %w", err)
 	}
 	return nil
 }

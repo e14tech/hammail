@@ -1,0 +1,16 @@
+WINLINK ARDOP CHANNEL LISTING - (Saturday, December 19, 2026 04:02 UTC)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Channel, Sysop Name / Callsign, [Grid], (last update)
+-----------------------------------------------------------------------
+
+K4HVF.WINLINK, Jeff Carr/K4HVF, [EM63IS: Parrish, AL], (Sat, 19 Dec 2026 03:49:00 GMT)
+   E  k4hvf@yahoo.com
+   A  Parrish, AL
+   -  3592.6 7101.4 145065.0
+
+W1AW.WINLINK, Hiram/W1AW, [FN31PR: Newington, CT], (Sat, 19 Dec 2026 03:00:00 GMT)
+   E  w1aw@example.com
+   -  3.6 14108.5
+
+GB7LAN.WINLINK, Mike/GB7LAN, [IO84OB: Lancaster, Lancs], (Sat, 19 Dec 2026 03:39:00 GMT)
+   -  3608.5 7052.5

@@ -154,6 +154,40 @@ func TestInboxUnreadAndMarkRead(t *testing.T) {
 	if mailbox.IsUnread(reopened) {
 		t.Fatal("message still marked unread on disk")
 	}
+
+	if err := store.MarkUnread(Inbox, msg.MID()); err != nil {
+		t.Fatalf("MarkUnread: %v", err)
+	}
+	unread, _ = store.UnreadCount(Inbox)
+	if unread != 1 {
+		t.Fatalf("unread after mark unread = %d, want 1", unread)
+	}
+	list, err = store.List(Inbox)
+	if err != nil {
+		t.Fatalf("List after MarkUnread: %v", err)
+	}
+	if len(list) != 1 || !list[0].Unread {
+		t.Fatalf("inbox listing after MarkUnread = %+v", list)
+	}
+
+	reopened, err = mailbox.OpenMessage(filepath.Join(dir, "in", msg.MID()+mailbox.Ext))
+	if err != nil {
+		t.Fatalf("OpenMessage after MarkUnread: %v", err)
+	}
+	if !mailbox.IsUnread(reopened) {
+		t.Fatal("message not marked unread on disk after MarkUnread")
+	}
+
+	if err := store.SetUnread(Inbox, msg.MID(), false); err != nil {
+		t.Fatalf("SetUnread read: %v", err)
+	}
+	reopened, err = mailbox.OpenMessage(filepath.Join(dir, "in", msg.MID()+mailbox.Ext))
+	if err != nil {
+		t.Fatalf("OpenMessage after SetUnread: %v", err)
+	}
+	if mailbox.IsUnread(reopened) {
+		t.Fatal("message still unread after SetUnread(false)")
+	}
 }
 
 func TestCounts(t *testing.T) {

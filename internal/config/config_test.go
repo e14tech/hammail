@@ -5,8 +5,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
-
-	"github.com/la5nta/wl2k-go/transport/telnet"
 )
 
 func TestLoadMissingFileReturnsDefaults(t *testing.T) {
@@ -26,10 +24,21 @@ func TestLoadMissingFileReturnsDefaults(t *testing.T) {
 	}
 	wantMbox := filepath.Join(dir, "hammail", "mailbox")
 	if runtime.GOOS != "windows" && cfg.MailboxDir != wantMbox {
-		// UserConfigDir may ignore XDG on some platforms; still require a mailbox path.
 		if cfg.MailboxDir == "" {
 			t.Fatal("expected default mailbox dir")
 		}
+	}
+	if cfg.ARDOPAddress != DefaultARDOPAddress {
+		t.Errorf("ARDOPAddress = %q, want %q", cfg.ARDOPAddress, DefaultARDOPAddress)
+	}
+	if cfg.ARDOPBandwidth != DefaultARDOPBandwidth {
+		t.Errorf("ARDOPBandwidth = %q, want %q", cfg.ARDOPBandwidth, DefaultARDOPBandwidth)
+	}
+	if cfg.RigMode != RigModeNone {
+		t.Errorf("RigMode = %q, want %q", cfg.RigMode, RigModeNone)
+	}
+	if got := cfg.CMSAddress(); got != DefaultCMSAddress {
+		t.Errorf("CMSAddress = %q, want %q", got, DefaultCMSAddress)
 	}
 }
 
@@ -38,11 +47,17 @@ func TestSaveLoadRoundTripAndPermissions(t *testing.T) {
 	path := filepath.Join(dir, "hammail", "config.json")
 
 	in := Config{
-		Callsign:      " n0call ",
-		Password:      " secret ",
-		GridSquare:    " em12ab ",
-		MailboxDir:    filepath.Join(dir, "mbox"),
-		TelnetAddress: " cms.example:8772 ",
+		Callsign:       " n0call ",
+		Password:       " secret ",
+		GridSquare:     " em12ab ",
+		MailboxDir:     filepath.Join(dir, "mbox"),
+		TelnetAddress:  " cms.example:8772 ",
+		ARDOPAddress:   " 127.0.0.1:8515 ",
+		ARDOPBandwidth: "500max",
+		ARDOPCWID:      true,
+		RigMode:        "flrig",
+		RigAddress:     " http://127.0.0.1:12345 ",
+		RigPTT:         true,
 	}
 	if err := in.SaveTo(path); err != nil {
 		t.Fatalf("SaveTo: %v", err)
@@ -75,6 +90,57 @@ func TestSaveLoadRoundTripAndPermissions(t *testing.T) {
 	if got.TelnetAddress != "cms.example:8772" {
 		t.Errorf("TelnetAddress = %q", got.TelnetAddress)
 	}
+	if got.ARDOPBandwidth != "500MAX" {
+		t.Errorf("ARDOPBandwidth = %q", got.ARDOPBandwidth)
+	}
+	if !got.ARDOPCWID {
+		t.Error("expected ARDOP CW ID enabled")
+	}
+	if got.RigMode != RigModeXMLRPC {
+		t.Errorf("RigMode = %q, want xmlrpc (flrig alias)", got.RigMode)
+	}
+	if got.RigAddress != "http://127.0.0.1:12345" {
+		t.Errorf("RigAddress = %q", got.RigAddress)
+	}
+	if !got.RigPTT {
+		t.Error("expected rig PTT enabled")
+	}
+}
+
+func TestMigrateV01ConfigPreservesTelnetAndFillsDefaults(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	legacy := []byte(`{
+  "callsign": "W1AW",
+  "password": "pw",
+  "grid_square": "FN31",
+  "mailbox_dir": "/tmp/mbox",
+  "telnet_address": "server.winlink.org:8772"
+}
+`)
+	if err := os.WriteFile(path, legacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom: %v", err)
+	}
+	if got.TelnetAddress != "server.winlink.org:8772" {
+		t.Fatalf("preserved TelnetAddress = %q", got.TelnetAddress)
+	}
+	if got.CMSAddress() != "server.winlink.org:8772" {
+		t.Fatalf("CMSAddress = %q, want saved production address", got.CMSAddress())
+	}
+	if got.ARDOPAddress != DefaultARDOPAddress {
+		t.Errorf("ARDOPAddress = %q", got.ARDOPAddress)
+	}
+	if got.ARDOPBandwidth != DefaultARDOPBandwidth {
+		t.Errorf("ARDOPBandwidth = %q", got.ARDOPBandwidth)
+	}
+	if got.RigMode != RigModeNone {
+		t.Errorf("RigMode = %q", got.RigMode)
+	}
 }
 
 func TestValidateForConnect(t *testing.T) {
@@ -100,8 +166,8 @@ func TestValidateForConnect(t *testing.T) {
 
 func TestCMSAddressDefault(t *testing.T) {
 	cfg := Config{}
-	if got := cfg.CMSAddress(); got != telnet.CMSAddress {
-		t.Fatalf("CMSAddress = %q, want %q", got, telnet.CMSAddress)
+	if got := cfg.CMSAddress(); got != DefaultCMSAddress {
+		t.Fatalf("CMSAddress = %q, want %q", got, DefaultCMSAddress)
 	}
 	cfg.TelnetAddress = "127.0.0.1:8772"
 	if got := cfg.CMSAddress(); got != "127.0.0.1:8772" {
@@ -128,5 +194,27 @@ func TestValidateRejectsBadGrid(t *testing.T) {
 	cfg := Config{Callsign: "N0CALL", Password: "pw", GridSquare: "ZZ99"}
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("expected invalid grid square error")
+	}
+}
+
+func TestValidateRejectsBadBandwidthAndRigMode(t *testing.T) {
+	cfg := Config{Callsign: "N0CALL", ARDOPBandwidth: "123MAX"}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected invalid bandwidth error")
+	}
+	cfg = Config{Callsign: "N0CALL", RigMode: "serial"}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected invalid rig mode error")
+	}
+}
+
+func TestRigAddressDefaults(t *testing.T) {
+	cfg := Config{RigMode: "rigctld"}.Normalize()
+	if cfg.RigAddress != DefaultRigctldAddress {
+		t.Fatalf("rigctld address = %q", cfg.RigAddress)
+	}
+	cfg = Config{RigMode: "xmlrpc"}.Normalize()
+	if cfg.RigAddress != DefaultXMLRPCAddress {
+		t.Fatalf("xmlrpc address = %q", cfg.RigAddress)
 	}
 }

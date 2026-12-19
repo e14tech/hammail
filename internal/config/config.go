@@ -9,25 +9,48 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode"
-
-	"github.com/la5nta/wl2k-go/transport/telnet"
 )
 
 const (
 	appDirName    = "hammail"
 	configFile    = "config.json"
 	mailboxDir    = "mailbox"
+	rmsCacheFile  = "rmslist.json"
 	configPerm    = 0o600
 	configDirPerm = 0o700
+
+	// DefaultCMSAddress is Winlink's development/test CMS Telnet endpoint.
+	// Production CMS (server.winlink.org) is used after HamMail is registered.
+	DefaultCMSAddress = "cms-z.winlink.org:8772"
+
+	DefaultARDOPAddress   = "127.0.0.1:8515"
+	DefaultARDOPBandwidth = "2000MAX"
+	DefaultRigctldAddress = "127.0.0.1:4532"
+	DefaultXMLRPCAddress  = "http://127.0.0.1:12345"
+
+	RigModeNone    = "none"
+	RigModeRigctld = "rigctld"
+	RigModeXMLRPC  = "xmlrpc"
 )
 
-// Config holds the operator settings used by the mailbox and CMS session.
+// ARDOPBandwidths is the set of ARQ bandwidths offered in Settings.
+var ARDOPBandwidths = []string{"200MAX", "500MAX", "1000MAX", "2000MAX"}
+
+// Config holds the operator settings used by the mailbox and sessions.
 type Config struct {
 	Callsign      string `json:"callsign"`
 	Password      string `json:"password"`
 	GridSquare    string `json:"grid_square"`
 	MailboxDir    string `json:"mailbox_dir"`
 	TelnetAddress string `json:"telnet_address,omitempty"`
+
+	ARDOPAddress   string `json:"ardop_address,omitempty"`
+	ARDOPBandwidth string `json:"ardop_bandwidth,omitempty"`
+	ARDOPCWID      bool   `json:"ardop_cwid,omitempty"`
+
+	RigMode    string `json:"rig_mode,omitempty"`
+	RigAddress string `json:"rig_address,omitempty"`
+	RigPTT     bool   `json:"rig_ptt,omitempty"`
 }
 
 // Dir returns the HamMail configuration directory.
@@ -57,13 +80,27 @@ func DefaultMailboxDir() (string, error) {
 	return filepath.Join(dir, mailboxDir), nil
 }
 
-// Default returns a Config populated with directory defaults.
+// RMSCachePath returns the local RMS gateway list cache path.
+func RMSCachePath() (string, error) {
+	dir, err := Dir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, rmsCacheFile), nil
+}
+
+// Default returns a Config populated with directory and transport defaults.
 func Default() (Config, error) {
 	mbox, err := DefaultMailboxDir()
 	if err != nil {
 		return Config{}, err
 	}
-	return Config{MailboxDir: mbox}, nil
+	return Config{
+		MailboxDir:     mbox,
+		ARDOPAddress:   DefaultARDOPAddress,
+		ARDOPBandwidth: DefaultARDOPBandwidth,
+		RigMode:        RigModeNone,
+	}.Normalize(), nil
 }
 
 // Load reads the config file. A missing file yields Default().
@@ -125,27 +162,71 @@ func (c Config) SaveTo(path string) error {
 }
 
 // Normalize trims fields, uppercases the callsign and grid square, and fills
-// an empty mailbox directory with the default path.
+// empty transport defaults. An existing Telnet address is preserved.
 func (c Config) Normalize() Config {
 	c.Callsign = strings.ToUpper(strings.TrimSpace(c.Callsign))
 	c.Password = strings.TrimSpace(c.Password)
 	c.GridSquare = strings.ToUpper(strings.TrimSpace(c.GridSquare))
 	c.MailboxDir = strings.TrimSpace(c.MailboxDir)
 	c.TelnetAddress = strings.TrimSpace(c.TelnetAddress)
+	c.ARDOPAddress = strings.TrimSpace(c.ARDOPAddress)
+	c.ARDOPBandwidth = strings.ToUpper(strings.TrimSpace(c.ARDOPBandwidth))
+	c.RigMode = normalizeRigMode(c.RigMode)
+	c.RigAddress = strings.TrimSpace(c.RigAddress)
 	if c.MailboxDir == "" {
 		if mbox, err := DefaultMailboxDir(); err == nil {
 			c.MailboxDir = mbox
 		}
 	}
+	if c.ARDOPAddress == "" {
+		c.ARDOPAddress = DefaultARDOPAddress
+	}
+	if c.ARDOPBandwidth == "" {
+		c.ARDOPBandwidth = DefaultARDOPBandwidth
+	}
+	if c.RigAddress == "" {
+		c.RigAddress = defaultRigAddress(c.RigMode)
+	}
 	return c
 }
 
+func normalizeRigMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", RigModeNone, "disabled", "off":
+		return RigModeNone
+	case RigModeRigctld, "hamlib":
+		return RigModeRigctld
+	case RigModeXMLRPC, "flrig":
+		return RigModeXMLRPC
+	default:
+		return strings.ToLower(strings.TrimSpace(mode))
+	}
+}
+
+func defaultRigAddress(mode string) string {
+	switch mode {
+	case RigModeXMLRPC:
+		return DefaultXMLRPCAddress
+	case RigModeRigctld:
+		return DefaultRigctldAddress
+	default:
+		return ""
+	}
+}
+
 // CMSAddress returns the Telnet CMS host:port to dial.
+// A saved Telnet address is used as-is; otherwise DefaultCMSAddress is returned.
 func (c Config) CMSAddress() string {
 	if addr := strings.TrimSpace(c.TelnetAddress); addr != "" {
 		return addr
 	}
-	return telnet.CMSAddress
+	return DefaultCMSAddress
+}
+
+// RigEnabled reports whether CAT/rig control is configured.
+func (c Config) RigEnabled() bool {
+	c = c.Normalize()
+	return c.RigMode == RigModeRigctld || c.RigMode == RigModeXMLRPC
 }
 
 // MissingConnectFields returns the names of fields required before a CMS connect.
@@ -176,7 +257,18 @@ func (c Config) Validate() error {
 	if c.Callsign != "" && !validCallsign(c.Callsign) {
 		return fmt.Errorf("invalid callsign %q", c.Callsign)
 	}
-	return c.validateOptional()
+	if err := c.validateOptional(); err != nil {
+		return err
+	}
+	if c.ARDOPBandwidth != "" && !validARDOPBandwidth(c.ARDOPBandwidth) {
+		return fmt.Errorf("invalid ARDOP bandwidth %q", c.ARDOPBandwidth)
+	}
+	switch c.RigMode {
+	case RigModeNone, RigModeRigctld, RigModeXMLRPC:
+	default:
+		return fmt.Errorf("invalid rig mode %q", c.RigMode)
+	}
+	return nil
 }
 
 func (c Config) validateOptional() error {
@@ -184,6 +276,15 @@ func (c Config) validateOptional() error {
 		return fmt.Errorf("invalid grid square %q", c.GridSquare)
 	}
 	return nil
+}
+
+func validARDOPBandwidth(bw string) bool {
+	for _, allowed := range ARDOPBandwidths {
+		if bw == allowed {
+			return true
+		}
+	}
+	return false
 }
 
 func validCallsign(call string) bool {

@@ -1,0 +1,31 @@
+{
+  "ServerName": "CMS-TEST",
+  "ErrorCode": 0,
+  "Gateways": [
+    {
+      "Callsign": "K4HVF",
+      "GatewayChannels": [
+        {
+          "SupportedModes": "ARDOP 2000",
+          "Frequency": 7102900,
+          "Gridsquare": "EM63IS"
+        },
+        {
+          "SupportedModes": "VARA",
+          "Frequency": 7103500,
+          "Gridsquare": "EM63IS"
+        }
+      ]
+    },
+    {
+      "Callsign": "W1AW",
+      "GatewayChannels": [
+        {
+          "SupportedModes": "ARDOP 500",
+          "Frequency": 14110000,
+          "Gridsquare": "FN31PR"
+        }
+      ]
+    }
+  ]
+}
