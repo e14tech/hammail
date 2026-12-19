@@ -12,12 +12,13 @@ import (
 )
 
 const (
-	appDirName    = "hammail"
-	configFile    = "config.json"
-	mailboxDir    = "mailbox"
-	rmsCacheFile  = "rmslist.json"
-	configPerm    = 0o600
-	configDirPerm = 0o700
+	appDirName     = "hammail"
+	configFile     = "config.json"
+	mailboxDir     = "mailbox"
+	rmsCacheFile   = "rmslist.json"
+	solarCacheFile = "solar.json"
+	configPerm     = 0o600
+	configDirPerm  = 0o700
 
 	// DefaultCMSAddress is Winlink's development/test CMS Telnet endpoint.
 	// Production CMS (server.winlink.org) is used after HamMail is registered.
@@ -31,6 +32,9 @@ const (
 	RigModeNone    = "none"
 	RigModeRigctld = "rigctld"
 	RigModeXMLRPC  = "xmlrpc"
+
+	PropEngineBuiltin = "builtin"
+	PropEngineVOACAP  = "voacapl"
 )
 
 // ARDOPBandwidths is the set of ARQ bandwidths offered in Settings.
@@ -51,6 +55,8 @@ type Config struct {
 	RigMode    string `json:"rig_mode,omitempty"`
 	RigAddress string `json:"rig_address,omitempty"`
 	RigPTT     bool   `json:"rig_ptt,omitempty"`
+
+	PropEngine string `json:"prop_engine,omitempty"`
 }
 
 // Dir returns the HamMail configuration directory.
@@ -89,6 +95,15 @@ func RMSCachePath() (string, error) {
 	return filepath.Join(dir, rmsCacheFile), nil
 }
 
+// SolarCachePath returns the local NOAA solar flux / Kp cache path.
+func SolarCachePath() (string, error) {
+	dir, err := Dir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, solarCacheFile), nil
+}
+
 // Default returns a Config populated with directory and transport defaults.
 func Default() (Config, error) {
 	mbox, err := DefaultMailboxDir()
@@ -100,6 +115,7 @@ func Default() (Config, error) {
 		ARDOPAddress:   DefaultARDOPAddress,
 		ARDOPBandwidth: DefaultARDOPBandwidth,
 		RigMode:        RigModeNone,
+		PropEngine:     PropEngineBuiltin,
 	}.Normalize(), nil
 }
 
@@ -173,6 +189,7 @@ func (c Config) Normalize() Config {
 	c.ARDOPBandwidth = strings.ToUpper(strings.TrimSpace(c.ARDOPBandwidth))
 	c.RigMode = normalizeRigMode(c.RigMode)
 	c.RigAddress = strings.TrimSpace(c.RigAddress)
+	c.PropEngine = normalizePropEngine(c.PropEngine)
 	if c.MailboxDir == "" {
 		if mbox, err := DefaultMailboxDir(); err == nil {
 			c.MailboxDir = mbox
@@ -187,7 +204,21 @@ func (c Config) Normalize() Config {
 	if c.RigAddress == "" {
 		c.RigAddress = defaultRigAddress(c.RigMode)
 	}
+	if c.PropEngine == "" {
+		c.PropEngine = PropEngineBuiltin
+	}
 	return c
+}
+
+func normalizePropEngine(engine string) string {
+	switch strings.ToLower(strings.TrimSpace(engine)) {
+	case "", PropEngineBuiltin, "go", "built-in", "builtin-go":
+		return PropEngineBuiltin
+	case PropEngineVOACAP, "voacap":
+		return PropEngineVOACAP
+	default:
+		return strings.ToLower(strings.TrimSpace(engine))
+	}
 }
 
 func normalizeRigMode(mode string) string {
@@ -267,6 +298,11 @@ func (c Config) Validate() error {
 	case RigModeNone, RigModeRigctld, RigModeXMLRPC:
 	default:
 		return fmt.Errorf("invalid rig mode %q", c.RigMode)
+	}
+	switch c.PropEngine {
+	case PropEngineBuiltin, PropEngineVOACAP:
+	default:
+		return fmt.Errorf("invalid propagation engine %q", c.PropEngine)
 	}
 	return nil
 }

@@ -23,13 +23,15 @@ type settingsDialog struct {
 	rigMode *qt.QComboBox
 	rigAddr *qt.QLineEdit
 	rigPTT  *qt.QCheckBox
+
+	propEngine *qt.QComboBox
 }
 
 func newSettingsDialog(parent *qt.QWidget, cfg config.Config) *settingsDialog {
 	cfg = cfg.Normalize()
 	d := &settingsDialog{dialog: qt.NewQDialog(parent)}
 	d.dialog.SetWindowTitle("Settings")
-	d.dialog.Resize(560, 520)
+	d.dialog.Resize(560, 600)
 
 	layout := qt.NewQVBoxLayout(d.dialog.QWidget)
 	d.dialog.SetLayout(layout.QLayout)
@@ -101,6 +103,21 @@ func newSettingsDialog(parent *qt.QWidget, cfg config.Config) *settingsDialog {
 	rigForm.AddRow3("Address", d.rigAddr.QWidget)
 	rigForm.AddRow3("PTT", d.rigPTT.QWidget)
 	layout.AddWidget(rigBox.QWidget)
+
+	propBox := qt.NewQGroupBox3("HF Propagation")
+	propForm := qt.NewQFormLayout2()
+	propBox.QWidget.SetLayout(propForm.QLayout)
+	d.propEngine = qt.NewQComboBox2()
+	d.propEngine.AddItem("Built-in (Go)")
+	d.propEngine.AddItem("voacapl (if installed)")
+	if cfg.PropEngine == config.PropEngineVOACAP {
+		d.propEngine.SetCurrentText("voacapl (if installed)")
+	} else {
+		d.propEngine.SetCurrentText("Built-in (Go)")
+	}
+	propForm.AddRow3("Estimator", d.propEngine.QWidget)
+	layout.AddWidget(propBox.QWidget)
+
 	d.rigMode.OnCurrentTextChanged(func(text string) {
 		if strings.TrimSpace(d.rigAddr.Text()) != "" &&
 			d.rigAddr.Text() != config.DefaultRigctldAddress &&
@@ -149,5 +166,13 @@ func (d *settingsDialog) config() config.Config {
 		RigMode:        mode,
 		RigAddress:     d.rigAddr.Text(),
 		RigPTT:         d.rigPTT.IsChecked(),
+		PropEngine:     propEngineFromLabel(d.propEngine.CurrentText()),
 	}.Normalize()
+}
+
+func propEngineFromLabel(label string) string {
+	if strings.Contains(strings.ToLower(label), "voacap") {
+		return config.PropEngineVOACAP
+	}
+	return config.PropEngineBuiltin
 }
