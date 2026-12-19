@@ -9,13 +9,14 @@ import (
 )
 
 type sessionDialog struct {
-	dialog   *qt.QDialog
-	status   *qt.QLabel
-	progress *qt.QProgressBar
-	log      *qt.QPlainTextEdit
-	abort    *qt.QPushButton
-	cancel   context.CancelFunc
-	finished bool
+	dialog    *qt.QDialog
+	status    *qt.QLabel
+	telemetry *qt.QLabel
+	progress  *qt.QProgressBar
+	log       *qt.QPlainTextEdit
+	abort     *qt.QPushButton
+	cancel    context.CancelFunc
+	finished  bool
 }
 
 func newSessionDialog(parent *qt.QWidget, cancel context.CancelFunc) *sessionDialog {
@@ -33,6 +34,10 @@ func newSessionDialog(parent *qt.QWidget, cancel context.CancelFunc) *sessionDia
 	d.status = qt.NewQLabel5("Starting session...", d.dialog.QWidget)
 	d.status.SetWordWrap(true)
 	layout.AddWidget(d.status.QWidget)
+
+	d.telemetry = qt.NewQLabel5("", d.dialog.QWidget)
+	d.telemetry.SetWordWrap(true)
+	layout.AddWidget(d.telemetry.QWidget)
 
 	d.progress = qt.NewQProgressBar(d.dialog.QWidget)
 	d.progress.SetRange(0, 0)
@@ -71,6 +76,12 @@ func (d *sessionDialog) apply(ev session.Event) {
 		d.log.AppendPlainText(ev.Message)
 	}
 	switch ev.Kind {
+	case session.KindTelemetry:
+		if ev.Telemetry != "" {
+			d.telemetry.SetText(ev.Telemetry)
+		} else if ev.Message != "" {
+			d.telemetry.SetText(ev.Message)
+		}
 	case session.KindConnecting, session.KindHandshaking:
 		d.status.SetText(ev.Message)
 		d.progress.SetRange(0, 0)

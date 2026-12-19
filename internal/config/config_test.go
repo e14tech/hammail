@@ -40,6 +40,18 @@ func TestLoadMissingFileReturnsDefaults(t *testing.T) {
 	if cfg.PropEngine != PropEngineBuiltin {
 		t.Errorf("PropEngine = %q, want %q", cfg.PropEngine, PropEngineBuiltin)
 	}
+	if cfg.ARDOPMode != ARDOPModeExternal {
+		t.Errorf("ARDOPMode = %q, want %q", cfg.ARDOPMode, ARDOPModeExternal)
+	}
+	if cfg.IonLinkAddress != DefaultIonLinkAddress {
+		t.Errorf("IonLinkAddress = %q, want %q", cfg.IonLinkAddress, DefaultIonLinkAddress)
+	}
+	if cfg.IonLinkBandwidth != DefaultIonLinkBandwidth {
+		t.Errorf("IonLinkBandwidth = %q, want %q", cfg.IonLinkBandwidth, DefaultIonLinkBandwidth)
+	}
+	if cfg.GardopPath != DefaultGardopPath {
+		t.Errorf("GardopPath = %q, want %q", cfg.GardopPath, DefaultGardopPath)
+	}
 	if got := cfg.CMSAddress(); got != DefaultCMSAddress {
 		t.Errorf("CMSAddress = %q, want %q", got, DefaultCMSAddress)
 	}
@@ -50,18 +62,31 @@ func TestSaveLoadRoundTripAndPermissions(t *testing.T) {
 	path := filepath.Join(dir, "hammail", "config.json")
 
 	in := Config{
-		Callsign:       " n0call ",
-		Password:       " secret ",
-		GridSquare:     " em12ab ",
-		MailboxDir:     filepath.Join(dir, "mbox"),
-		TelnetAddress:  " cms.example:8772 ",
-		ARDOPAddress:   " 127.0.0.1:8515 ",
-		ARDOPBandwidth: "500max",
-		ARDOPCWID:      true,
-		RigMode:        "flrig",
-		RigAddress:     " http://127.0.0.1:12345 ",
-		RigPTT:         true,
-		PropEngine:     "voacap",
+		Callsign:         " n0call ",
+		Password:         " secret ",
+		GridSquare:       " em12ab ",
+		MailboxDir:       filepath.Join(dir, "mbox"),
+		TelnetAddress:    " cms.example:8772 ",
+		ARDOPAddress:     " 127.0.0.1:8515 ",
+		ARDOPBandwidth:   "500max",
+		ARDOPCWID:        true,
+		ARDOPMode:        "gardop",
+		GardopPath:       " /usr/local/bin/gardop ",
+		GardopAudio:      "NOSOUND",
+		GardopRXDevice:   " USB ",
+		GardopTXDevice:   " USB ",
+		GardopRig:        "flrig",
+		GardopRigAddr:    " 127.0.0.1:12345 ",
+		GardopTXDelayMs:  150,
+		IonLinkAddress:   " 127.0.0.1:8300 ",
+		IonLinkBandwidth: "500",
+		IonLinkManaged:   true,
+		IonLinkPath:      " /usr/local/bin/ionlink ",
+		IonLinkFlags:     " --verbose ",
+		RigMode:          "flrig",
+		RigAddress:       " http://127.0.0.1:12345 ",
+		RigPTT:           true,
+		PropEngine:       "voacap",
 	}
 	if err := in.SaveTo(path); err != nil {
 		t.Fatalf("SaveTo: %v", err)
@@ -112,6 +137,39 @@ func TestSaveLoadRoundTripAndPermissions(t *testing.T) {
 	if got.PropEngine != PropEngineVOACAP {
 		t.Errorf("PropEngine = %q, want %q", got.PropEngine, PropEngineVOACAP)
 	}
+	if got.ARDOPMode != ARDOPModeGardop {
+		t.Errorf("ARDOPMode = %q, want gardop", got.ARDOPMode)
+	}
+	if got.GardopPath != "/usr/local/bin/gardop" {
+		t.Errorf("GardopPath = %q", got.GardopPath)
+	}
+	if got.GardopAudio != "nosound" {
+		t.Errorf("GardopAudio = %q", got.GardopAudio)
+	}
+	if got.GardopRXDevice != "USB" || got.GardopTXDevice != "USB" {
+		t.Errorf("gardop devices = %q %q", got.GardopRXDevice, got.GardopTXDevice)
+	}
+	if got.GardopRig != "flrig" || got.GardopRigAddr != "127.0.0.1:12345" {
+		t.Errorf("gardop rig = %q %q", got.GardopRig, got.GardopRigAddr)
+	}
+	if got.GardopTXDelayMs != 150 {
+		t.Errorf("GardopTXDelayMs = %d", got.GardopTXDelayMs)
+	}
+	if got.IonLinkAddress != "127.0.0.1:8300" {
+		t.Errorf("IonLinkAddress = %q", got.IonLinkAddress)
+	}
+	if got.IonLinkBandwidth != "500" || got.IonLinkBandwidthHz() != 500 {
+		t.Errorf("IonLinkBandwidth = %q", got.IonLinkBandwidth)
+	}
+	if !got.IonLinkManaged {
+		t.Error("expected IonLink managed launch")
+	}
+	if got.IonLinkPath != "/usr/local/bin/ionlink" {
+		t.Errorf("IonLinkPath = %q", got.IonLinkPath)
+	}
+	if got.IonLinkFlags != "--verbose" {
+		t.Errorf("IonLinkFlags = %q", got.IonLinkFlags)
+	}
 }
 
 func TestMigrateV01ConfigPreservesTelnetAndFillsDefaults(t *testing.T) {
@@ -150,6 +208,53 @@ func TestMigrateV01ConfigPreservesTelnetAndFillsDefaults(t *testing.T) {
 	}
 	if got.PropEngine != PropEngineBuiltin {
 		t.Errorf("PropEngine = %q, want builtin default", got.PropEngine)
+	}
+	if got.ARDOPMode != ARDOPModeExternal {
+		t.Errorf("ARDOPMode = %q, want external default", got.ARDOPMode)
+	}
+	if got.IonLinkAddress != DefaultIonLinkAddress {
+		t.Errorf("IonLinkAddress = %q, want default", got.IonLinkAddress)
+	}
+	if got.GardopTXDelayMs != DefaultGardopTXDelayMs {
+		t.Errorf("GardopTXDelayMs = %d, want default", got.GardopTXDelayMs)
+	}
+}
+
+func TestMigrateV03ConfigFillsIonLinkAndGardopDefaults(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	legacy := []byte(`{
+  "callsign": "W1AW",
+  "password": "pw",
+  "grid_square": "FN31",
+  "mailbox_dir": "/tmp/mbox",
+  "ardop_address": "127.0.0.1:8515",
+  "ardop_bandwidth": "2000MAX",
+  "rig_mode": "none",
+  "prop_engine": "builtin"
+}
+`)
+	if err := os.WriteFile(path, legacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom: %v", err)
+	}
+	if got.ARDOPAddress != "127.0.0.1:8515" {
+		t.Fatalf("preserved ARDOPAddress = %q", got.ARDOPAddress)
+	}
+	if got.IonLinkAddress != DefaultIonLinkAddress {
+		t.Errorf("IonLinkAddress = %q", got.IonLinkAddress)
+	}
+	if got.IonLinkPath != DefaultIonLinkPath {
+		t.Errorf("IonLinkPath = %q", got.IonLinkPath)
+	}
+	if got.GardopAudio != DefaultGardopAudio {
+		t.Errorf("GardopAudio = %q", got.GardopAudio)
+	}
+	if got.ManagedGardop() {
+		t.Error("v0.3 config should keep external ARDOP TNC")
 	}
 }
 
@@ -219,6 +324,18 @@ func TestValidateRejectsBadBandwidthAndRigMode(t *testing.T) {
 	cfg = Config{Callsign: "N0CALL", PropEngine: "magic"}
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("expected invalid propagation engine error")
+	}
+	cfg = Config{Callsign: "N0CALL", IonLinkBandwidth: "1200"}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected invalid IonLink bandwidth error")
+	}
+	cfg = Config{Callsign: "N0CALL", ARDOPMode: "vara"}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected invalid ARDOP mode error")
+	}
+	cfg = Config{Callsign: "N0CALL", GardopAudio: "pulse"}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected invalid gardop audio error")
 	}
 }
 

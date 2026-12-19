@@ -1,0 +1,185 @@
+package tnc
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestGardopArgsMatchCLI(t *testing.T) {
+	args := GardopArgs(GardopConfig{
+		Port:      8515,
+		Call:      "n0call",
+		Grid:      "em12ab",
+		RXDevice:  "USB",
+		TXDevice:  "USB",
+		Audio:     "malgo",
+		Rig:       "xmlrpc",
+		RigAddr:   "127.0.0.1:12345",
+		TXDelayMs: 150,
+	})
+	got := strings.Join(args, " ")
+	want := "--port 8515 --call N0CALL --grid EM12AB --audio malgo --rig xmlrpc --tx-delay-ms 150 --rx-device USB --tx-device USB --rig-addr 127.0.0.1:12345"
+	if got != want {
+		t.Fatalf("GardopArgs =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestGardopArgsDefaults(t *testing.T) {
+	args := GardopArgs(GardopConfig{Call: "W1AW"})
+	got := strings.Join(args, " ")
+	if !strings.Contains(got, "--port 8515") || !strings.Contains(got, "--audio auto") ||
+		!strings.Contains(got, "--rig none") || !strings.Contains(got, "--tx-delay-ms 100") {
+		t.Fatalf("default GardopArgs = %s", got)
+	}
+	if strings.Contains(got, "--rx-device") || strings.Contains(got, "--rig-addr") {
+		t.Fatalf("empty optional flags should be omitted: %s", got)
+	}
+}
+
+func TestIonLinkArgs(t *testing.T) {
+	args := IonLinkArgs(IonLinkConfig{
+		Port:      8300,
+		Call:      "ke0cph",
+		Bandwidth: 500,
+		Flags:     "--sim-extra 1",
+	})
+	got := strings.Join(args, " ")
+	want := "--port 8300 --call KE0CPH --bw 500 --sim-extra 1"
+	if got != want {
+		t.Fatalf("IonLinkArgs = %q, want %q", got, want)
+	}
+}
+
+func TestPortFromAddrAndReadyAddr(t *testing.T) {
+	port, err := PortFromAddr("127.0.0.1:8515", 1)
+	if err != nil || port != 8515 {
+		t.Fatalf("PortFromAddr = %d, %v", port, err)
+	}
+	port, err = PortFromAddr("", 8300)
+	if err != nil || port != 8300 {
+		t.Fatalf("empty PortFromAddr = %d, %v", port, err)
+	}
+	if got := LoopbackReadyAddr("0.0.0.0:8300", 1); got != "127.0.0.1:8300" {
+		t.Fatalf("LoopbackReadyAddr = %q", got)
+	}
+}
+
+func TestManagedProcessLifecycle(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+
+	var logs []string
+	var logMu sync.Mutex
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	proc, err := Start(ctx, Spec{
+		Name:      "helper-tnc",
+		Path:      os.Args[0],
+		Args:      []string{"-test.run=TestHelperTNCProcess", "--", addr},
+		ReadyAddr: addr,
+		OnLog: func(msg string) {
+			logMu.Lock()
+			logs = append(logs, msg)
+			logMu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v logs=%v", err, logs)
+	}
+
+	conn, err := net.DialTimeout("tcp", addr, time.Second)
+	if err != nil {
+		_ = proc.Stop()
+		t.Fatalf("helper not listening: %v", err)
+	}
+	conn.Close()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if containsLine(proc.Stderr(), "helper-tnc ready") {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !containsLine(proc.Stderr(), "helper-tnc ready") {
+		_ = proc.Stop()
+		t.Fatalf("stderr = %v, want helper-tnc ready", proc.Stderr())
+	}
+
+	if err := proc.Stop(); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if _, err := net.DialTimeout("tcp", addr, 200*time.Millisecond); err == nil {
+		t.Fatal("helper still listening after Stop")
+	}
+}
+
+func TestManagedProcessReadyTimeout(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, err := Start(ctx, Spec{
+		Name:         "sleeper",
+		Path:         os.Args[0],
+		Args:         []string{"-test.run=TestHelperSleepProcess"},
+		ReadyAddr:    "127.0.0.1:1",
+		ReadyTimeout: 250 * time.Millisecond,
+	})
+	if err == nil || !strings.Contains(err.Error(), "did not listen") {
+		t.Fatalf("err = %v, want ready timeout", err)
+	}
+}
+
+func TestHelperTNCProcess(t *testing.T) {
+	if len(os.Args) < 3 || os.Args[len(os.Args)-2] != "--" {
+		return
+	}
+	addr := os.Args[len(os.Args)-1]
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "listen: %v\n", err)
+		os.Exit(2)
+	}
+	fmt.Fprintln(os.Stderr, "helper-tnc ready")
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		conn.Close()
+	}
+}
+
+func TestHelperSleepProcess(t *testing.T) {
+	if !hasTestRun("TestHelperSleepProcess") {
+		return
+	}
+	time.Sleep(5 * time.Second)
+}
+
+func hasTestRun(name string) bool {
+	for _, arg := range os.Args {
+		if arg == "-test.run="+name {
+			return true
+		}
+	}
+	return false
+}
+
+func containsLine(lines []string, want string) bool {
+	for _, line := range lines {
+		if strings.Contains(line, want) {
+			return true
+		}
+	}
+	return false
+}

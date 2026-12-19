@@ -27,7 +27,7 @@ const (
 	// Kp3hURL is NOAA SWPC's official 3-hour planetary K-index.
 	Kp3hURL = "https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json"
 
-	userAgent     = "hammail/0.3"
+	userAgent     = "hammail/0.4.0"
 	cacheFilePerm = 0o600
 	cacheDirPerm  = 0o700
 	freshFor      = 3 * time.Hour
