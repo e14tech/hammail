@@ -18,7 +18,7 @@ import (
 
 const (
 	appName    = "hammail"
-	appVersion = "0.2"
+	appVersion = "0.3"
 )
 
 // Kind classifies a session status event.
@@ -54,7 +54,7 @@ type DialRequest struct {
 }
 
 // Dialer opens a connection that can carry a B2F exchange.
-// v0.2 can add ARDOP and other radio transports without changing Run.
+// Radio transports such as ARDOP use the same Run path as Telnet CMS.
 type Dialer interface {
 	Dial(ctx context.Context, req DialRequest) (net.Conn, error)
 }

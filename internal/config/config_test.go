@@ -37,6 +37,9 @@ func TestLoadMissingFileReturnsDefaults(t *testing.T) {
 	if cfg.RigMode != RigModeNone {
 		t.Errorf("RigMode = %q, want %q", cfg.RigMode, RigModeNone)
 	}
+	if cfg.PropEngine != PropEngineBuiltin {
+		t.Errorf("PropEngine = %q, want %q", cfg.PropEngine, PropEngineBuiltin)
+	}
 	if got := cfg.CMSAddress(); got != DefaultCMSAddress {
 		t.Errorf("CMSAddress = %q, want %q", got, DefaultCMSAddress)
 	}
@@ -58,6 +61,7 @@ func TestSaveLoadRoundTripAndPermissions(t *testing.T) {
 		RigMode:        "flrig",
 		RigAddress:     " http://127.0.0.1:12345 ",
 		RigPTT:         true,
+		PropEngine:     "voacap",
 	}
 	if err := in.SaveTo(path); err != nil {
 		t.Fatalf("SaveTo: %v", err)
@@ -105,6 +109,9 @@ func TestSaveLoadRoundTripAndPermissions(t *testing.T) {
 	if !got.RigPTT {
 		t.Error("expected rig PTT enabled")
 	}
+	if got.PropEngine != PropEngineVOACAP {
+		t.Errorf("PropEngine = %q, want %q", got.PropEngine, PropEngineVOACAP)
+	}
 }
 
 func TestMigrateV01ConfigPreservesTelnetAndFillsDefaults(t *testing.T) {
@@ -140,6 +147,9 @@ func TestMigrateV01ConfigPreservesTelnetAndFillsDefaults(t *testing.T) {
 	}
 	if got.RigMode != RigModeNone {
 		t.Errorf("RigMode = %q", got.RigMode)
+	}
+	if got.PropEngine != PropEngineBuiltin {
+		t.Errorf("PropEngine = %q, want builtin default", got.PropEngine)
 	}
 }
 
@@ -205,6 +215,10 @@ func TestValidateRejectsBadBandwidthAndRigMode(t *testing.T) {
 	cfg = Config{Callsign: "N0CALL", RigMode: "serial"}
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("expected invalid rig mode error")
+	}
+	cfg = Config{Callsign: "N0CALL", PropEngine: "magic"}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected invalid propagation engine error")
 	}
 }
 

@@ -3,30 +3,54 @@ package ui
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/mainthread"
 
 	"github.com/e14tech/hammail/internal/config"
+	"github.com/e14tech/hammail/internal/prop"
 	"github.com/e14tech/hammail/internal/rmslist"
+)
+
+const (
+	colCallsign = 0
+	colDial     = 1
+	colBand     = 2
+	colMode     = 3
+	colGrid     = 4
+	colDistance = 5
+	colBearing  = 6
+	colReliab   = 7
+	colQuality  = 8
 )
 
 type ardopConnectDialog struct {
 	dialog  *qt.QDialog
 	search  *qt.QLineEdit
 	band    *qt.QComboBox
+	sortBy  *qt.QComboBox
 	refresh *qt.QPushButton
 	status  *qt.QLabel
+	solar   *qt.QLabel
 	table   *qt.QTableWidget
 	call    *qt.QLineEdit
 	freq    *qt.QLineEdit
 	connect *qt.QPushButton
 
 	cfg      config.Config
-	channels []rmslist.Channel
-	visible  []rmslist.Channel
+	channels []gatewayRow
+	visible  []gatewayRow
+	solarNow prop.Conditions
+}
+
+type gatewayRow struct {
+	rmslist.Channel
+	Prop    prop.Result
+	HasProp bool
 }
 
 type ardopTarget struct {
@@ -40,7 +64,7 @@ func newARDOPConnectDialog(parent *qt.QWidget, cfg config.Config) *ardopConnectD
 		cfg:    cfg,
 	}
 	d.dialog.SetWindowTitle("Connect (ARDOP)")
-	d.dialog.Resize(860, 560)
+	d.dialog.Resize(1080, 600)
 
 	layout := qt.NewQVBoxLayout(d.dialog.QWidget)
 	d.dialog.SetLayout(layout.QLayout)
@@ -51,18 +75,27 @@ func newARDOPConnectDialog(parent *qt.QWidget, cfg config.Config) *ardopConnectD
 	d.search.SetPlaceholderText("Search callsign, grid, band, or frequency")
 	d.band = qt.NewQComboBox2()
 	d.band.AddItem("All")
-	d.refresh = qt.NewQPushButton3("Refresh List")
+	d.sortBy = qt.NewQComboBox2()
+	d.sortBy.AddItems([]string{"Reliability", "Distance", "Frequency", "Callsign"})
+	d.refresh = qt.NewQPushButton3("Refresh List & Solar")
 	filterRow.AddWidget(d.search.QWidget)
 	filterRow.AddWidget(d.band.QWidget)
+	filterRow.AddWidget(d.sortBy.QWidget)
 	filterRow.AddWidget(d.refresh.QWidget)
+
+	d.solar = qt.NewQLabel5("Solar: loading NOAA SFI...", d.dialog.QWidget)
+	d.solar.SetWordWrap(true)
+	layout.AddWidget(d.solar.QWidget)
 
 	d.status = qt.NewQLabel5("Loading RMS gateway list...", d.dialog.QWidget)
 	d.status.SetWordWrap(true)
 	layout.AddWidget(d.status.QWidget)
 
 	d.table = qt.NewQTableWidget(d.dialog.QWidget)
-	d.table.SetColumnCount(7)
-	d.table.SetHorizontalHeaderLabels([]string{"Callsign", "Dial Freq", "Band", "Mode/BW", "Grid", "Distance", "Bearing"})
+	d.table.SetColumnCount(9)
+	d.table.SetHorizontalHeaderLabels([]string{
+		"Callsign", "Dial Freq", "Band", "Mode/BW", "Grid", "Distance", "Bearing", "Reliability %", "Path Quality",
+	})
 	d.table.SetSelectionBehavior(qt.QAbstractItemView__SelectRows)
 	d.table.SetSelectionMode(qt.QAbstractItemView__SingleSelection)
 	d.table.SetEditTriggers(qt.QAbstractItemView__NoEditTriggers)
@@ -91,6 +124,7 @@ func newARDOPConnectDialog(parent *qt.QWidget, cfg config.Config) *ardopConnectD
 
 	d.search.OnTextChanged(func(string) { d.applyFilter() })
 	d.band.OnCurrentTextChanged(func(string) { d.applyFilter() })
+	d.sortBy.OnCurrentTextChanged(func(string) { d.applyFilter() })
 	d.refresh.OnClicked(func() { d.loadList(true) })
 	d.table.OnCurrentCellChanged(func(row, _, _, _ int) { d.fillFromRow(row) })
 	d.table.OnCellDoubleClicked(func(row, _ int) {
@@ -134,6 +168,7 @@ func (d *ardopConnectDialog) target() (ardopTarget, error) {
 func (d *ardopConnectDialog) loadList(force bool) {
 	d.refresh.SetEnabled(false)
 	d.status.SetText("Loading RMS gateway list...")
+	d.solar.SetText("Solar: loading NOAA SFI...")
 	cfg := d.cfg
 	go func() {
 		cachePath, err := config.RMSCachePath()
@@ -146,16 +181,26 @@ func (d *ardopConnectDialog) loadList(force bool) {
 		}
 		client := rmslist.NewClient(cachePath)
 		channels, loadErr := client.Load(context.Background(), force)
+
+		solarPath, solarErr := config.SolarCachePath()
+		var solar prop.Conditions
+		if solarErr != nil {
+			solar = prop.DefaultConditions()
+		} else {
+			solar = prop.NewClient(solarPath).Load(context.Background(), force)
+		}
+
 		mainthread.Start(func() {
 			d.refresh.SetEnabled(true)
+			d.solarNow = solar
+			d.solar.SetText("Solar: " + solar.Summary(time.Now().UTC()))
 			if loadErr != nil {
 				d.channels = nil
 				d.applyFilter()
 				d.status.SetText("RMS list unavailable (" + loadErr.Error() + "). Enter a callsign and dial frequency manually.")
 				return
 			}
-			d.channels = rmslist.WithDistance(channels, cfg.GridSquare)
-			rmslist.SortByDistance(d.channels)
+			d.channels = scoreGateways(channels, cfg, solar)
 			d.reloadBands()
 			d.applyFilter()
 			src := "cache or network"
@@ -164,17 +209,51 @@ func (d *ardopConnectDialog) loadList(force bool) {
 			}
 			msg := fmt.Sprintf("%d ARDOP channel(s) from %s", len(d.channels), src)
 			if cfg.GridSquare == "" {
-				msg += ". Set a grid square in Settings to sort by distance."
+				msg += ". Set a grid square in Settings to estimate path reliability."
+			} else if cfg.PropEngine == config.PropEngineVOACAP && !prop.VoacaplAvailable() {
+				msg += ". voacapl is not installed; using the built-in estimator."
 			}
 			d.status.SetText(msg)
 		})
 	}()
 }
 
+func scoreGateways(channels []rmslist.Channel, cfg config.Config, solar prop.Conditions) []gatewayRow {
+	channels = rmslist.WithDistance(channels, cfg.GridSquare)
+	rows := make([]gatewayRow, len(channels))
+	me, meErr := rmslist.GridToPoint(cfg.GridSquare)
+	now := time.Now().UTC()
+	engine := cfg.PropEngine
+	for i, ch := range channels {
+		rows[i] = gatewayRow{Channel: ch}
+		if meErr != nil {
+			continue
+		}
+		them, err := rmslist.GridToPoint(ch.Grid)
+		if err != nil {
+			continue
+		}
+		rows[i].Prop = prop.Estimate(prop.Request{
+			From:   prop.Point{Lat: me.Lat, Lon: me.Lon},
+			To:     prop.Point{Lat: them.Lat, Lon: them.Lon},
+			Freq:   float64(ch.DialHz),
+			When:   now,
+			Solar:  solar,
+			Engine: engine,
+		})
+		rows[i].HasProp = true
+	}
+	return rows
+}
+
 func (d *ardopConnectDialog) reloadBands() {
 	current := d.band.CurrentText()
+	plain := make([]rmslist.Channel, len(d.channels))
+	for i, row := range d.channels {
+		plain[i] = row.Channel
+	}
 	d.band.Clear()
-	for _, band := range rmslist.Bands(d.channels) {
+	for _, band := range rmslist.Bands(plain) {
 		d.band.AddItem(band)
 	}
 	if current != "" {
@@ -183,10 +262,26 @@ func (d *ardopConnectDialog) reloadBands() {
 }
 
 func (d *ardopConnectDialog) applyFilter() {
-	d.visible = rmslist.Filter(d.channels, d.search.Text(), d.band.CurrentText())
+	plain := make([]rmslist.Channel, len(d.channels))
+	index := map[string]int{}
+	for i, row := range d.channels {
+		plain[i] = row.Channel
+		index[channelKey(row.Channel)] = i
+	}
+	filtered := rmslist.Filter(plain, d.search.Text(), d.band.CurrentText())
+	d.visible = d.visible[:0]
+	for _, ch := range filtered {
+		if i, ok := index[channelKey(ch)]; ok {
+			d.visible = append(d.visible, d.channels[i])
+		}
+	}
+	d.sortVisible()
+
+	dark := d.dialog.Palette().ColorWithCr(qt.QPalette__Window).Lightness() < 128
 	d.table.SetSortingEnabled(false)
 	d.table.SetRowCount(len(d.visible))
-	for i, ch := range d.visible {
+	for i, row := range d.visible {
+		ch := row.Channel
 		mode := ch.Mode
 		if ch.Bandwidth != "" && !strings.Contains(strings.ToUpper(mode), strings.TrimSuffix(ch.Bandwidth, "MAX")) {
 			mode = strings.TrimSpace(mode + " " + ch.Bandwidth)
@@ -197,6 +292,14 @@ func (d *ardopConnectDialog) applyFilter() {
 			dist = fmt.Sprintf("%.0f km / %.0f mi", ch.DistanceKm, ch.DistanceMi)
 			bearing = fmt.Sprintf("%.0f°", ch.BearingDeg)
 		}
+		reliab := "—"
+		quality := "—"
+		tip := "Set a grid square in Settings to estimate this path."
+		if row.HasProp {
+			reliab = fmt.Sprintf("%3d%%", row.Prop.Reliability)
+			quality = row.Prop.Quality
+			tip = fmt.Sprintf("Estimated SNR %.1f dB. %s. MUF %.1f MHz.", row.Prop.EstSNR, row.Prop.Note, row.Prop.MUF)
+		}
 		values := []string{
 			ch.Callsign,
 			fmt.Sprintf("%.1f", float64(ch.DialHz)/1000),
@@ -205,16 +308,97 @@ func (d *ardopConnectDialog) applyFilter() {
 			ch.Grid,
 			dist,
 			bearing,
+			reliab,
+			quality,
 		}
 		for col, text := range values {
 			item := qt.NewQTableWidgetItem2(text)
 			if col == 0 {
 				item.SetData(int(qt.UserRole), qt.NewQVariant11(strconv.Itoa(i)))
 			}
+			if col == colReliab || col == colQuality {
+				item.SetToolTip(tip)
+			}
+			if col == colQuality && row.HasProp {
+				item.SetForeground(qt.NewQBrush3(qualityColor(row.Prop.Quality, dark)))
+			}
 			d.table.SetItem(i, col, item)
 		}
 	}
 	d.table.SetSortingEnabled(true)
+}
+
+func (d *ardopConnectDialog) sortVisible() {
+	switch d.sortBy.CurrentText() {
+	case "Distance":
+		sort.SliceStable(d.visible, func(i, j int) bool {
+			a, b := d.visible[i], d.visible[j]
+			switch {
+			case a.HasDistance && b.HasDistance:
+				if a.DistanceKm != b.DistanceKm {
+					return a.DistanceKm < b.DistanceKm
+				}
+			case a.HasDistance != b.HasDistance:
+				return a.HasDistance
+			}
+			return a.Callsign < b.Callsign
+		})
+	case "Frequency":
+		sort.SliceStable(d.visible, func(i, j int) bool {
+			if d.visible[i].DialHz != d.visible[j].DialHz {
+				return d.visible[i].DialHz < d.visible[j].DialHz
+			}
+			return d.visible[i].Callsign < d.visible[j].Callsign
+		})
+	case "Callsign":
+		sort.SliceStable(d.visible, func(i, j int) bool {
+			if d.visible[i].Callsign != d.visible[j].Callsign {
+				return d.visible[i].Callsign < d.visible[j].Callsign
+			}
+			return d.visible[i].DialHz < d.visible[j].DialHz
+		})
+	default:
+		sort.SliceStable(d.visible, func(i, j int) bool {
+			a, b := d.visible[i], d.visible[j]
+			switch {
+			case a.HasProp && b.HasProp:
+				if a.Prop.Reliability != b.Prop.Reliability {
+					return a.Prop.Reliability > b.Prop.Reliability
+				}
+			case a.HasProp != b.HasProp:
+				return a.HasProp
+			}
+			if a.HasDistance && b.HasDistance && a.DistanceKm != b.DistanceKm {
+				return a.DistanceKm < b.DistanceKm
+			}
+			return a.Callsign < b.Callsign
+		})
+	}
+}
+
+func channelKey(ch rmslist.Channel) string {
+	return ch.Callsign + "|" + strconv.FormatInt(ch.DialHz, 10) + "|" + ch.Grid
+}
+
+func qualityColor(quality string, dark bool) *qt.QColor {
+	if dark {
+		switch quality {
+		case prop.QualityGood:
+			return qt.NewQColor3(92, 204, 128)
+		case prop.QualityFair:
+			return qt.NewQColor3(232, 184, 74)
+		default:
+			return qt.NewQColor3(240, 112, 112)
+		}
+	}
+	switch quality {
+	case prop.QualityGood:
+		return qt.NewQColor3(22, 122, 56)
+	case prop.QualityFair:
+		return qt.NewQColor3(158, 106, 0)
+	default:
+		return qt.NewQColor3(176, 32, 32)
+	}
 }
 
 func (d *ardopConnectDialog) fillFromRow(row int) {
