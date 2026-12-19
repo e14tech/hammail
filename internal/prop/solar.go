@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/e14tech/hammail/internal/version"
 )
 
 const (
@@ -27,7 +29,6 @@ const (
 	// Kp3hURL is NOAA SWPC's official 3-hour planetary K-index.
 	Kp3hURL = "https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json"
 
-	userAgent     = "hammail/0.4.0"
 	cacheFilePerm = 0o600
 	cacheDirPerm  = 0o700
 	freshFor      = 3 * time.Hour
@@ -230,7 +231,7 @@ func (c *Client) get(ctx context.Context, url string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("User-Agent", version.UserAgent())
 	req.Header.Set("Accept", "application/json")
 	httpClient := c.HTTP
 	if httpClient == nil {

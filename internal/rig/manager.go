@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -110,6 +112,15 @@ func (m *Manager) Address() string {
 	return m.cfg.ListenAddr()
 }
 
+// fallbackBinDirs are common Unix install locations that GUI launches on
+// macOS and FreeBSD often omit from PATH.
+var fallbackBinDirs = []string{
+	"/opt/homebrew/bin",
+	"/usr/local/bin",
+	"/opt/local/bin",
+	"/usr/bin",
+}
+
 // LookPath reports whether the named rigctld binary can be resolved.
 func LookPath(path string) (string, error) {
 	path = strings.TrimSpace(path)
@@ -122,7 +133,35 @@ func LookPath(path string) (string, error) {
 		}
 		return path, nil
 	}
-	return exec.LookPath(path)
+	found, err := exec.LookPath(path)
+	if err == nil {
+		return found, nil
+	}
+	if resolved, ok := lookFallback(path); ok {
+		return resolved, nil
+	}
+	return "", err
+}
+
+func lookFallback(name string) (string, bool) {
+	for _, dir := range fallbackBinDirs {
+		candidate := filepath.Join(dir, name)
+		if isExecutableFile(candidate) {
+			return candidate, true
+		}
+	}
+	return "", false
+}
+
+func isExecutableFile(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return true
+	}
+	return info.Mode()&0o111 != 0
 }
 
 func missingRigctldError(path string, err error) error {
