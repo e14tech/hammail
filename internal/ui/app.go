@@ -12,12 +12,13 @@ import (
 	"github.com/mappu/miqt/qt6/mainthread"
 
 	"github.com/e14tech/hammail/internal/config"
+	"github.com/e14tech/hammail/internal/ionlink"
 	"github.com/e14tech/hammail/internal/mailstore"
 	"github.com/e14tech/hammail/internal/rig"
 	"github.com/e14tech/hammail/internal/session"
 )
 
-const version = "0.3"
+const version = "0.4.0"
 
 // App is the main mailbox window and its supporting dialogs.
 type App struct {
@@ -38,15 +39,17 @@ type App struct {
 	deleteBtn   *qt.QPushButton
 	markReadBtn *qt.QPushButton
 
-	connectAct       *qt.QAction
-	connectARDOPAct  *qt.QAction
-	connectToolAct   *qt.QAction
-	connectARDOPTool *qt.QAction
-	markReadAct      *qt.QAction
-	replyAct         *qt.QAction
-	forwardAct       *qt.QAction
-	archiveAct       *qt.QAction
-	deleteAct        *qt.QAction
+	connectAct         *qt.QAction
+	connectARDOPAct    *qt.QAction
+	connectIonLinkAct  *qt.QAction
+	connectToolAct     *qt.QAction
+	connectARDOPTool   *qt.QAction
+	connectIonLinkTool *qt.QAction
+	markReadAct        *qt.QAction
+	replyAct           *qt.QAction
+	forwardAct         *qt.QAction
+	archiveAct         *qt.QAction
+	deleteAct          *qt.QAction
 
 	currentFolder mailstore.Folder
 	currentMID    string
@@ -55,6 +58,7 @@ type App struct {
 	sessionMu     sync.Mutex
 	sessionCancel context.CancelFunc
 	sessionDlg    *sessionDialog
+	managedStop   func()
 }
 
 // New loads configuration, opens the mailbox, and builds the main window.
@@ -187,6 +191,10 @@ func (a *App) build() {
 	a.status = qt.NewQStatusBar2()
 	a.window.SetStatusBar(a.status)
 	a.status.ShowMessage("Ready")
+	a.window.OnCloseEvent(func(super func(event *qt.QCloseEvent), event *qt.QCloseEvent) {
+		a.shutdownSession()
+		super(event)
+	})
 }
 
 func (a *App) buildMenus() {
@@ -235,14 +243,17 @@ func (a *App) buildMenus() {
 	a.connectAct.OnTriggered(a.connectTelnet)
 	a.connectARDOPAct = sessionMenu.QWidget.AddActionWithText("Connect (&ARDOP)")
 	a.connectARDOPAct.SetShortcut(qt.NewQKeySequence2("Ctrl+Shift+K"))
-	a.connectARDOPAct.OnTriggered(a.connectARDOP)
+	a.connectARDOPAct.OnTriggered(func() { a.connectRadio(config.TransportARDOP) })
+	a.connectIonLinkAct = sessionMenu.QWidget.AddActionWithText("Connect (&IonLink)")
+	a.connectIonLinkAct.SetShortcut(qt.NewQKeySequence2("Ctrl+Alt+K"))
+	a.connectIonLinkAct.OnTriggered(func() { a.connectRadio(config.TransportIonLink) })
 
 	helpMenu := bar.AddMenuWithTitle("&Help")
 	about := helpMenu.QWidget.AddActionWithText("&About HamMail")
 	about.SetMenuRole(qt.QAction__AboutRole)
 	about.OnTriggered(func() {
 		qt.QMessageBox_Information(a.window.QWidget, "About HamMail",
-			"HamMail "+version+"\nNative Winlink mailbox\nTelnet CMS, ARDOP, and HF path estimates\nPure Go + Qt 6 + wl2k-go")
+			"HamMail "+version+"\nNative Winlink mailbox\nTelnet CMS, ARDOP/gardop, IonLink, and HF path estimates\nPure Go + Qt 6 + wl2k-go")
 	})
 
 	a.window.SetMenuBar(bar)
@@ -257,7 +268,9 @@ func (a *App) buildToolbar() {
 	a.connectToolAct = tb.QWidget.AddActionWithText("Connect (Telnet)")
 	a.connectToolAct.OnTriggered(a.connectTelnet)
 	a.connectARDOPTool = tb.QWidget.AddActionWithText("Connect (ARDOP)")
-	a.connectARDOPTool.OnTriggered(a.connectARDOP)
+	a.connectARDOPTool.OnTriggered(func() { a.connectRadio(config.TransportARDOP) })
+	a.connectIonLinkTool = tb.QWidget.AddActionWithText("Connect (IonLink)")
+	a.connectIonLinkTool.OnTriggered(func() { a.connectRadio(config.TransportIonLink) })
 	refresh := tb.QWidget.AddActionWithText("Refresh")
 	refresh.OnTriggered(a.refresh)
 	settings := tb.QWidget.AddActionWithText("Settings")
@@ -688,7 +701,7 @@ func (a *App) connectTelnet() {
 	}()
 }
 
-func (a *App) connectARDOP() {
+func (a *App) connectRadio(transport string) {
 	a.sessionMu.Lock()
 	running := a.sessionCancel != nil
 	a.sessionMu.Unlock()
@@ -708,13 +721,13 @@ func (a *App) connectARDOP() {
 		}
 	}
 
-	picker := newARDOPConnectDialog(a.window.QWidget, a.cfg)
+	picker := newARDOPConnectDialog(a.window.QWidget, a.cfg, transport)
 	if picker.Exec() != int(qt.QDialog__Accepted) {
 		return
 	}
 	target, err := picker.target()
 	if err != nil {
-		a.errorBox("Connect (ARDOP)", err.Error())
+		a.errorBox("Connect", err.Error())
 		return
 	}
 
@@ -747,47 +760,131 @@ func (a *App) connectARDOP() {
 		}
 		defer controller.Close()
 
-		dialer := &session.ARDOPDialer{
-			Addr:       cfg.ARDOPAddress,
-			MyCall:     cfg.Callsign,
-			GridSquare: cfg.GridSquare,
-			Bandwidth:  cfg.ARDOPBandwidth,
-			CWID:       cfg.ARDOPCWID,
-			Rig:        controller,
-			DialHz:     int64(target.DialKHz*1000 + 0.5),
-			PTTViaRig:  cfg.RigPTT && cfg.RigEnabled(),
-			OnLog: func(msg string) {
-				mainthread.Start(func() {
-					dlg.apply(session.Event{Kind: session.KindLog, Message: msg})
-				})
-			},
+		logf := func(msg string) {
+			mainthread.Start(func() {
+				dlg.apply(session.Event{Kind: session.KindLog, Message: msg})
+			})
 		}
-		defer dialer.Close()
 
-		_, runErr := session.Run(ctx, session.Options{
-			Callsign:   cfg.Callsign,
-			Password:   cfg.Password,
-			GridSquare: cfg.GridSquare,
-			Mailbox:    store,
-			Dialer:     dialer,
-			Address:    cfg.ARDOPAddress,
-			TargetCall: target.Callsign,
-			Master:     true,
-			OnEvent: func(ev session.Event) {
-				mainthread.Start(func() {
-					dlg.apply(ev)
-				})
-			},
-		})
+		var runErr error
+		switch target.Transport {
+		case config.TransportIonLink:
+			runErr = a.runIonLinkSession(ctx, cfg, store, controller, target, dlg, logf)
+		default:
+			runErr = a.runARDOPSession(ctx, cfg, store, controller, target, dlg, logf)
+		}
+
 		mainthread.Start(func() {
 			a.sessionMu.Lock()
 			a.sessionCancel = nil
+			a.managedStop = nil
 			a.sessionMu.Unlock()
 			a.setConnectEnabled(true)
 			dlg.finish(runErr)
 			a.refresh()
 		})
 	}()
+}
+
+func (a *App) runARDOPSession(ctx context.Context, cfg config.Config, store *mailstore.Store, controller rig.Controller, target ardopTarget, dlg *sessionDialog, logf func(string)) error {
+	managed := session.ManagedARDOPFromConfig(cfg, logf)
+	if target.Transport == config.TransportGardop {
+		managed.Enabled = true
+	}
+	if target.Transport == config.TransportARDOP {
+		managed.Enabled = false
+	}
+	if err := managed.Start(ctx); err != nil {
+		return err
+	}
+	defer managed.Stop()
+	a.sessionMu.Lock()
+	a.managedStop = func() { _ = managed.Stop() }
+	a.sessionMu.Unlock()
+
+	dialer := &session.ARDOPDialer{
+		Addr:       cfg.ARDOPAddress,
+		MyCall:     cfg.Callsign,
+		GridSquare: cfg.GridSquare,
+		Bandwidth:  cfg.ARDOPBandwidth,
+		CWID:       cfg.ARDOPCWID,
+		Rig:        controller,
+		DialHz:     int64(target.DialKHz*1000 + 0.5),
+		PTTViaRig:  cfg.RigPTT && cfg.RigEnabled(),
+		OnLog:      logf,
+	}
+	defer dialer.Close()
+
+	_, err := session.Run(ctx, session.Options{
+		Callsign:   cfg.Callsign,
+		Password:   cfg.Password,
+		GridSquare: cfg.GridSquare,
+		Mailbox:    store,
+		Dialer:     dialer,
+		Address:    cfg.ARDOPAddress,
+		TargetCall: target.Callsign,
+		Master:     true,
+		OnEvent: func(ev session.Event) {
+			mainthread.Start(func() {
+				dlg.apply(ev)
+			})
+		},
+	})
+	return err
+}
+
+func (a *App) runIonLinkSession(ctx context.Context, cfg config.Config, store *mailstore.Store, controller rig.Controller, target ardopTarget, dlg *sessionDialog, logf func(string)) error {
+	dialer := &session.IonLinkDialer{
+		Addr:       cfg.IonLinkAddress,
+		MyCall:     cfg.Callsign,
+		Bandwidth:  cfg.IonLinkBandwidth,
+		Managed:    cfg.IonLinkManaged,
+		BinaryPath: cfg.IonLinkPath,
+		Flags:      cfg.IonLinkFlags,
+		Rig:        controller,
+		DialHz:     int64(target.DialKHz*1000 + 0.5),
+		OnLog:      logf,
+		OnTelemetry: func(tel ionlink.Telemetry) {
+			text := session.FormatTelemetry(tel)
+			mainthread.Start(func() {
+				dlg.apply(session.Event{Kind: session.KindTelemetry, Message: text, Telemetry: text})
+			})
+		},
+	}
+	defer dialer.Close()
+	a.sessionMu.Lock()
+	a.managedStop = func() { _ = dialer.Close() }
+	a.sessionMu.Unlock()
+
+	_, err := session.Run(ctx, session.Options{
+		Callsign:   cfg.Callsign,
+		Password:   cfg.Password,
+		GridSquare: cfg.GridSquare,
+		Mailbox:    store,
+		Dialer:     dialer,
+		Address:    cfg.IonLinkAddress,
+		TargetCall: target.Callsign,
+		Master:     true,
+		OnEvent: func(ev session.Event) {
+			mainthread.Start(func() {
+				dlg.apply(ev)
+			})
+		},
+	})
+	return err
+}
+
+func (a *App) shutdownSession() {
+	a.sessionMu.Lock()
+	cancel := a.sessionCancel
+	stop := a.managedStop
+	a.sessionMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if stop != nil {
+		stop()
+	}
 }
 
 func (a *App) setConnectEnabled(on bool) {
@@ -797,11 +894,17 @@ func (a *App) setConnectEnabled(on bool) {
 	if a.connectARDOPAct != nil {
 		a.connectARDOPAct.SetEnabled(on)
 	}
+	if a.connectIonLinkAct != nil {
+		a.connectIonLinkAct.SetEnabled(on)
+	}
 	if a.connectToolAct != nil {
 		a.connectToolAct.SetEnabled(on)
 	}
 	if a.connectARDOPTool != nil {
 		a.connectARDOPTool.SetEnabled(on)
+	}
+	if a.connectIonLinkTool != nil {
+		a.connectIonLinkTool.SetEnabled(on)
 	}
 }
 

@@ -29,16 +29,41 @@ const (
 	DefaultRigctldAddress = "127.0.0.1:4532"
 	DefaultXMLRPCAddress  = "http://127.0.0.1:12345"
 
+	DefaultIonLinkAddress   = "127.0.0.1:8300"
+	DefaultIonLinkBandwidth = "2300"
+	DefaultGardopPath       = "gardop"
+	DefaultGardopAudio      = "auto"
+	DefaultGardopRig        = "none"
+	DefaultGardopTXDelayMs  = 100
+	DefaultIonLinkPath      = "ionlink"
+
 	RigModeNone    = "none"
 	RigModeRigctld = "rigctld"
 	RigModeXMLRPC  = "xmlrpc"
 
 	PropEngineBuiltin = "builtin"
 	PropEngineVOACAP  = "voacapl"
+
+	ARDOPModeExternal = "external"
+	ARDOPModeGardop   = "gardop"
+
+	TransportTelnet  = "telnet"
+	TransportARDOP   = "ardop"
+	TransportGardop  = "gardop"
+	TransportIonLink = "ionlink"
 )
 
 // ARDOPBandwidths is the set of ARQ bandwidths offered in Settings.
 var ARDOPBandwidths = []string{"200MAX", "500MAX", "1000MAX", "2000MAX"}
+
+// IonLinkBandwidths is the set of IonLink bandwidths offered in Settings.
+var IonLinkBandwidths = []string{"500", "2300"}
+
+// GardopAudioBackends is the set of gardop --audio values.
+var GardopAudioBackends = []string{"auto", "malgo", "nosound", "wav"}
+
+// GardopRigModes is the set of gardop --rig values.
+var GardopRigModes = []string{"none", "rigctld", "flrig", "xmlrpc"}
 
 // Config holds the operator settings used by the mailbox and sessions.
 type Config struct {
@@ -51,6 +76,21 @@ type Config struct {
 	ARDOPAddress   string `json:"ardop_address,omitempty"`
 	ARDOPBandwidth string `json:"ardop_bandwidth,omitempty"`
 	ARDOPCWID      bool   `json:"ardop_cwid,omitempty"`
+	ARDOPMode      string `json:"ardop_mode,omitempty"`
+
+	GardopPath      string `json:"gardop_path,omitempty"`
+	GardopAudio     string `json:"gardop_audio,omitempty"`
+	GardopRXDevice  string `json:"gardop_rx_device,omitempty"`
+	GardopTXDevice  string `json:"gardop_tx_device,omitempty"`
+	GardopRig       string `json:"gardop_rig,omitempty"`
+	GardopRigAddr   string `json:"gardop_rig_addr,omitempty"`
+	GardopTXDelayMs int    `json:"gardop_tx_delay_ms,omitempty"`
+
+	IonLinkAddress   string `json:"ionlink_address,omitempty"`
+	IonLinkBandwidth string `json:"ionlink_bandwidth,omitempty"`
+	IonLinkManaged   bool   `json:"ionlink_managed,omitempty"`
+	IonLinkPath      string `json:"ionlink_path,omitempty"`
+	IonLinkFlags     string `json:"ionlink_flags,omitempty"`
 
 	RigMode    string `json:"rig_mode,omitempty"`
 	RigAddress string `json:"rig_address,omitempty"`
@@ -111,11 +151,19 @@ func Default() (Config, error) {
 		return Config{}, err
 	}
 	return Config{
-		MailboxDir:     mbox,
-		ARDOPAddress:   DefaultARDOPAddress,
-		ARDOPBandwidth: DefaultARDOPBandwidth,
-		RigMode:        RigModeNone,
-		PropEngine:     PropEngineBuiltin,
+		MailboxDir:       mbox,
+		ARDOPAddress:     DefaultARDOPAddress,
+		ARDOPBandwidth:   DefaultARDOPBandwidth,
+		ARDOPMode:        ARDOPModeExternal,
+		GardopPath:       DefaultGardopPath,
+		GardopAudio:      DefaultGardopAudio,
+		GardopRig:        DefaultGardopRig,
+		GardopTXDelayMs:  DefaultGardopTXDelayMs,
+		IonLinkAddress:   DefaultIonLinkAddress,
+		IonLinkBandwidth: DefaultIonLinkBandwidth,
+		IonLinkPath:      DefaultIonLinkPath,
+		RigMode:          RigModeNone,
+		PropEngine:       PropEngineBuiltin,
 	}.Normalize(), nil
 }
 
@@ -187,6 +235,17 @@ func (c Config) Normalize() Config {
 	c.TelnetAddress = strings.TrimSpace(c.TelnetAddress)
 	c.ARDOPAddress = strings.TrimSpace(c.ARDOPAddress)
 	c.ARDOPBandwidth = strings.ToUpper(strings.TrimSpace(c.ARDOPBandwidth))
+	c.ARDOPMode = normalizeARDOPMode(c.ARDOPMode)
+	c.GardopPath = strings.TrimSpace(c.GardopPath)
+	c.GardopAudio = normalizeGardopAudio(c.GardopAudio)
+	c.GardopRXDevice = strings.TrimSpace(c.GardopRXDevice)
+	c.GardopTXDevice = strings.TrimSpace(c.GardopTXDevice)
+	c.GardopRig = normalizeGardopRig(c.GardopRig)
+	c.GardopRigAddr = strings.TrimSpace(c.GardopRigAddr)
+	c.IonLinkAddress = strings.TrimSpace(c.IonLinkAddress)
+	c.IonLinkBandwidth = normalizeIonLinkBandwidth(c.IonLinkBandwidth)
+	c.IonLinkPath = strings.TrimSpace(c.IonLinkPath)
+	c.IonLinkFlags = strings.TrimSpace(c.IonLinkFlags)
 	c.RigMode = normalizeRigMode(c.RigMode)
 	c.RigAddress = strings.TrimSpace(c.RigAddress)
 	c.PropEngine = normalizePropEngine(c.PropEngine)
@@ -200,6 +259,30 @@ func (c Config) Normalize() Config {
 	}
 	if c.ARDOPBandwidth == "" {
 		c.ARDOPBandwidth = DefaultARDOPBandwidth
+	}
+	if c.ARDOPMode == "" {
+		c.ARDOPMode = ARDOPModeExternal
+	}
+	if c.GardopPath == "" {
+		c.GardopPath = DefaultGardopPath
+	}
+	if c.GardopAudio == "" {
+		c.GardopAudio = DefaultGardopAudio
+	}
+	if c.GardopRig == "" {
+		c.GardopRig = DefaultGardopRig
+	}
+	if c.GardopTXDelayMs <= 0 {
+		c.GardopTXDelayMs = DefaultGardopTXDelayMs
+	}
+	if c.IonLinkAddress == "" {
+		c.IonLinkAddress = DefaultIonLinkAddress
+	}
+	if c.IonLinkBandwidth == "" {
+		c.IonLinkBandwidth = DefaultIonLinkBandwidth
+	}
+	if c.IonLinkPath == "" {
+		c.IonLinkPath = DefaultIonLinkPath
 	}
 	if c.RigAddress == "" {
 		c.RigAddress = defaultRigAddress(c.RigMode)
@@ -294,6 +377,24 @@ func (c Config) Validate() error {
 	if c.ARDOPBandwidth != "" && !validARDOPBandwidth(c.ARDOPBandwidth) {
 		return fmt.Errorf("invalid ARDOP bandwidth %q", c.ARDOPBandwidth)
 	}
+	switch c.ARDOPMode {
+	case ARDOPModeExternal, ARDOPModeGardop:
+	default:
+		return fmt.Errorf("invalid ARDOP mode %q", c.ARDOPMode)
+	}
+	if c.IonLinkBandwidth != "" && !validIonLinkBandwidth(c.IonLinkBandwidth) {
+		return fmt.Errorf("invalid IonLink bandwidth %q", c.IonLinkBandwidth)
+	}
+	switch c.GardopAudio {
+	case "auto", "malgo", "nosound", "wav":
+	default:
+		return fmt.Errorf("invalid gardop audio backend %q", c.GardopAudio)
+	}
+	switch c.GardopRig {
+	case "none", "rigctld", "flrig", "xmlrpc":
+	default:
+		return fmt.Errorf("invalid gardop rig mode %q", c.GardopRig)
+	}
 	switch c.RigMode {
 	case RigModeNone, RigModeRigctld, RigModeXMLRPC:
 	default:
@@ -321,6 +422,76 @@ func validARDOPBandwidth(bw string) bool {
 		}
 	}
 	return false
+}
+
+func validIonLinkBandwidth(bw string) bool {
+	for _, allowed := range IonLinkBandwidths {
+		if bw == allowed {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeARDOPMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", ARDOPModeExternal, "tnc", "ardop":
+		return ARDOPModeExternal
+	case ARDOPModeGardop, "managed", "managed-gardop":
+		return ARDOPModeGardop
+	default:
+		return strings.ToLower(strings.TrimSpace(mode))
+	}
+}
+
+func normalizeGardopAudio(audio string) string {
+	switch strings.ToLower(strings.TrimSpace(audio)) {
+	case "", "auto":
+		return DefaultGardopAudio
+	case "malgo", "nosound", "wav":
+		return strings.ToLower(strings.TrimSpace(audio))
+	default:
+		return strings.ToLower(strings.TrimSpace(audio))
+	}
+}
+
+func normalizeGardopRig(rig string) string {
+	switch strings.ToLower(strings.TrimSpace(rig)) {
+	case "", "none", "off", "disabled":
+		return DefaultGardopRig
+	case "rigctld", "hamlib":
+		return "rigctld"
+	case "flrig":
+		return "flrig"
+	case "xmlrpc":
+		return "xmlrpc"
+	default:
+		return strings.ToLower(strings.TrimSpace(rig))
+	}
+}
+
+func normalizeIonLinkBandwidth(bw string) string {
+	switch strings.TrimSpace(bw) {
+	case "", "2300", "2300hz", "2300 Hz":
+		return DefaultIonLinkBandwidth
+	case "500", "500hz", "500 Hz":
+		return "500"
+	default:
+		return strings.TrimSpace(bw)
+	}
+}
+
+// IonLinkBandwidthHz returns 500 or 2300.
+func (c Config) IonLinkBandwidthHz() int {
+	if normalizeIonLinkBandwidth(c.IonLinkBandwidth) == "500" {
+		return 500
+	}
+	return 2300
+}
+
+// ManagedGardop reports whether HamMail should auto-launch gardop.
+func (c Config) ManagedGardop() bool {
+	return c.Normalize().ARDOPMode == ARDOPModeGardop
 }
 
 func validCallsign(call string) bool {

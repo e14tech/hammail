@@ -18,7 +18,7 @@ import (
 
 const (
 	appName    = "hammail"
-	appVersion = "0.3"
+	appVersion = "0.4.0"
 )
 
 // Kind classifies a session status event.
@@ -33,6 +33,7 @@ const (
 	KindError       Kind = "error"
 	KindAborted     Kind = "aborted"
 	KindLog         Kind = "log"
+	KindTelemetry   Kind = "telemetry"
 )
 
 // Event is a structured status or log update from a session.
@@ -44,6 +45,7 @@ type Event struct {
 	BytesTransferred int
 	BytesTotal       int
 	Done             bool
+	Telemetry        string
 }
 
 // DialRequest is the transport-independent dial target.

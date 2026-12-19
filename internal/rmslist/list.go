@@ -21,7 +21,7 @@ const (
 	// GatewayStatusURL is the Winlink CMS gateway status JSON API.
 	GatewayStatusURL = "https://api.winlink.org/gateway/status.json"
 
-	userAgent  = "hammail/0.3"
+	userAgent  = "hammail/0.4.0"
 	hfOffsetHz = 1500
 )
 

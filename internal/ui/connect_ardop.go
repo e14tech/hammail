@@ -29,17 +29,18 @@ const (
 )
 
 type ardopConnectDialog struct {
-	dialog  *qt.QDialog
-	search  *qt.QLineEdit
-	band    *qt.QComboBox
-	sortBy  *qt.QComboBox
-	refresh *qt.QPushButton
-	status  *qt.QLabel
-	solar   *qt.QLabel
-	table   *qt.QTableWidget
-	call    *qt.QLineEdit
-	freq    *qt.QLineEdit
-	connect *qt.QPushButton
+	dialog    *qt.QDialog
+	transport *qt.QComboBox
+	search    *qt.QLineEdit
+	band      *qt.QComboBox
+	sortBy    *qt.QComboBox
+	refresh   *qt.QPushButton
+	status    *qt.QLabel
+	solar     *qt.QLabel
+	table     *qt.QTableWidget
+	call      *qt.QLineEdit
+	freq      *qt.QLineEdit
+	connect   *qt.QPushButton
 
 	cfg      config.Config
 	channels []gatewayRow
@@ -54,20 +55,37 @@ type gatewayRow struct {
 }
 
 type ardopTarget struct {
-	Callsign string
-	DialKHz  float64
+	Callsign  string
+	DialKHz   float64
+	Transport string
 }
 
-func newARDOPConnectDialog(parent *qt.QWidget, cfg config.Config) *ardopConnectDialog {
+const (
+	transportLabelARDOP   = "ARDOP (external TNC)"
+	transportLabelGardop  = "gardop (managed local TNC)"
+	transportLabelIonLink = "IonLink"
+)
+
+func newARDOPConnectDialog(parent *qt.QWidget, cfg config.Config, transport string) *ardopConnectDialog {
 	d := &ardopConnectDialog{
 		dialog: qt.NewQDialog(parent),
 		cfg:    cfg,
 	}
-	d.dialog.SetWindowTitle("Connect (ARDOP)")
-	d.dialog.Resize(1080, 600)
+	d.dialog.SetWindowTitle("Connect")
+	d.dialog.Resize(1080, 640)
 
 	layout := qt.NewQVBoxLayout(d.dialog.QWidget)
 	d.dialog.SetLayout(layout.QLayout)
+
+	transportRow := qt.NewQHBoxLayout2()
+	layout.AddLayout(transportRow.QLayout)
+	transportLabel := qt.NewQLabel5("Transport", d.dialog.QWidget)
+	d.transport = qt.NewQComboBox2()
+	d.transport.AddItems([]string{transportLabelARDOP, transportLabelGardop, transportLabelIonLink})
+	d.transport.SetCurrentText(transportLabelFor(transport, cfg))
+	transportRow.AddWidget(transportLabel.QWidget)
+	transportRow.AddWidget(d.transport.QWidget)
+	transportRow.AddStretch()
 
 	filterRow := qt.NewQHBoxLayout2()
 	layout.AddLayout(filterRow.QLayout)
@@ -134,7 +152,7 @@ func newARDOPConnectDialog(parent *qt.QWidget, cfg config.Config) *ardopConnectD
 	cancel.OnClicked(func() { d.dialog.Reject() })
 	d.connect.OnClicked(func() {
 		if _, err := d.target(); err != nil {
-			qt.QMessageBox_Warning(d.dialog.QWidget, "Connect (ARDOP)", err.Error())
+			qt.QMessageBox_Warning(d.dialog.QWidget, "Connect", err.Error())
 			return
 		}
 		d.dialog.Accept()
@@ -162,7 +180,33 @@ func (d *ardopConnectDialog) target() (ardopTarget, error) {
 		}
 		dial = v
 	}
-	return ardopTarget{Callsign: call, DialKHz: dial}, nil
+	return ardopTarget{Callsign: call, DialKHz: dial, Transport: transportFromLabel(d.transport.CurrentText())}, nil
+}
+
+func transportLabelFor(transport string, cfg config.Config) string {
+	switch transport {
+	case config.TransportIonLink:
+		return transportLabelIonLink
+	case config.TransportGardop:
+		return transportLabelGardop
+	case config.TransportARDOP:
+		return transportLabelARDOP
+	}
+	if cfg.ManagedGardop() {
+		return transportLabelGardop
+	}
+	return transportLabelARDOP
+}
+
+func transportFromLabel(label string) string {
+	switch label {
+	case transportLabelGardop:
+		return config.TransportGardop
+	case transportLabelIonLink:
+		return config.TransportIonLink
+	default:
+		return config.TransportARDOP
+	}
 }
 
 func (d *ardopConnectDialog) loadList(force bool) {
