@@ -1,12 +1,12 @@
 # HamMail
 
-HamMail is a standalone, cross-platform native desktop Winlink mailbox. Version 0.4 keeps the classic three-pane mailbox, Telnet CMS exchange, ARDOP radio sessions, rig control, RMS gateway picker, and HF propagation estimator, and adds IonLink TCP TNC transport plus first-class managed `gardop` support.
+HamMail is a standalone, cross-platform native desktop Winlink mailbox. Version 0.5.1 keeps the classic three-pane mailbox, Telnet CMS exchange, ARDOP radio sessions, rig control, RMS gateway picker, and HF propagation estimator, and adds IonLink TCP TNC transport plus first-class managed `gardop` support.
 
 It is a Qt 6 GUI application written in Go. Mailbox, configuration, session, rig, RMS list, propagation, IonLink, and managed-TNC logic live in packages that can be unit-tested without a display server. The Qt UI itself needs Qt 6 development files.
 
 ## Architecture
 
-- **Go** application logic (`internal/config`, `internal/mailstore`, `internal/session`, `internal/rig`, `internal/rmslist`, `internal/prop`, `internal/ionlink`, `internal/tnc`). Rig control uses Hamlib's `rigctld` TCP protocol and can supervise a local `rigctld` process; it does not use CGO `libhamlib`.
+- **Go** application logic (`internal/config`, `internal/mailstore`, `internal/session`, `internal/rig`, `internal/rmslist`, `internal/prop`, `internal/ionlink`, `internal/tnc`, `internal/version`). Rig control uses Hamlib's `rigctld` TCP protocol and can supervise a local `rigctld` process; it does not use CGO `libhamlib`.
 - **[wl2k-go](https://github.com/la5nta/wl2k-go)** as a library for the Winlink B2F protocol, Telnet transport, ARDOP TNC host protocol, and Pat-compatible mailbox directories (`in`, `out`, `sent`, `archive`)
 - **[miqt](https://github.com/mappu/miqt)** Qt 6 bindings (`github.com/mappu/miqt/qt6`) for the native desktop UI
 
@@ -37,10 +37,16 @@ From the repository root:
 go build -o hammail ./cmd/hammail
 ```
 
+The About dialog, `--version`, Winlink session identification, and HTTP User-Agent strings all use the same version helper. A local `go build` from a checkout reports `0.5.1`. Tagged module builds use `runtime/debug.ReadBuildInfo()`. Release builds can stamp a version with:
+
+```bash
+go build -ldflags "-X github.com/e14tech/hammail/internal/version.buildVersion=0.5.1" -o hammail ./cmd/hammail
+```
+
 Pure-Go packages can be tested without Qt:
 
 ```bash
-go test -race ./internal/config/... ./internal/mailstore/... ./internal/session/... ./internal/rig/... ./internal/rmslist/... ./internal/prop/... ./internal/ionlink/... ./internal/tnc/...
+go test -race ./internal/config/... ./internal/mailstore/... ./internal/session/... ./internal/rig/... ./internal/rmslist/... ./internal/prop/... ./internal/ionlink/... ./internal/tnc/... ./internal/version/...
 ```
 
 ### Linux

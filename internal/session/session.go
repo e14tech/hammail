@@ -14,12 +14,10 @@ import (
 	"github.com/la5nta/wl2k-go/transport/telnet"
 
 	"github.com/e14tech/hammail/internal/config"
+	"github.com/e14tech/hammail/internal/version"
 )
 
-const (
-	appName    = "hammail"
-	appVersion = "0.4.0"
-)
+const appName = "hammail"
 
 // Kind classifies a session status event.
 type Kind string
@@ -103,7 +101,7 @@ func Run(ctx context.Context, opt Options) (fbb.TrafficStats, error) {
 
 	sess := fbb.NewSession(opt.Callsign, opt.TargetCall, opt.GridSquare, opt.Mailbox)
 	sess.IsMaster(opt.Master)
-	sess.SetUserAgent(fbb.UserAgent{Name: appName, Version: appVersion})
+	sess.SetUserAgent(fbb.UserAgent{Name: appName, Version: version.String()})
 	sess.SetSecureLoginHandleFunc(func(addr fbb.Address) (string, error) {
 		if opt.Password == "" {
 			return "", fmt.Errorf("secure login password is empty")

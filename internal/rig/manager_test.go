@@ -4,6 +4,8 @@ import (
 	"context"
 	"net"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -77,6 +79,46 @@ func TestManagedProcessMissingBinary(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "rigctld was not found") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestLookPathFallbackDirs(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fallback bin dirs are Unix install locations")
+	}
+
+	name := "hammail-lookpath-fallback-rigctld"
+	dir := t.TempDir()
+	prev := fallbackBinDirs
+	fallbackBinDirs = []string{dir}
+	t.Cleanup(func() { fallbackBinDirs = prev })
+	t.Setenv("PATH", t.TempDir())
+
+	if _, err := LookPath(name); err == nil {
+		t.Fatal("expected missing binary to fail before a fallback file exists")
+	}
+
+	candidate := filepath.Join(dir, name)
+	if err := os.WriteFile(candidate, []byte("not executable"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LookPath(name); err == nil {
+		t.Fatal("expected a non-executable fallback file to be ignored")
+	}
+
+	if err := os.Chmod(candidate, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LookPath(name)
+	if err != nil {
+		t.Fatalf("LookPath fallback: %v", err)
+	}
+	if got != candidate {
+		t.Fatalf("LookPath = %q, want %q", got, candidate)
+	}
+
+	if _, err := LookPath(filepath.Join("missing", name)); err == nil {
+		t.Fatal("a path with a separator should not search fallback dirs")
 	}
 }
 

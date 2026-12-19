@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/e14tech/hammail/internal/version"
 )
 
 const (
@@ -21,7 +23,6 @@ const (
 	// GatewayStatusURL is the Winlink CMS gateway status JSON API.
 	GatewayStatusURL = "https://api.winlink.org/gateway/status.json"
 
-	userAgent  = "hammail/0.4.0"
 	hfOffsetHz = 1500
 )
 
@@ -108,7 +109,7 @@ func (c *Client) fetchJSON(ctx context.Context) ([]Channel, error) {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("User-Agent", version.UserAgent())
 	req.Header.Set("Accept", "application/json")
 	return c.doParse(req, ParseJSON)
 }
@@ -122,7 +123,7 @@ func (c *Client) fetchListing(ctx context.Context) ([]Channel, error) {
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("User-Agent", version.UserAgent())
 	return c.doParse(req, ParseListing)
 }
 
