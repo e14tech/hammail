@@ -178,6 +178,56 @@ func TestSaveLoadRoundTripAndPermissions(t *testing.T) {
 	}
 }
 
+func TestAudioDeviceConfigRoundTripAndLegacyValues(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+
+	named := Config{
+		Callsign:       "N0CALL",
+		Password:       "pw",
+		GardopRXDevice: " USB Audio Codec ",
+		GardopTXDevice: " USB Audio Codec ",
+		IonLinkInDev:   " USB Audio Codec ",
+		IonLinkOutDev:  " USB Audio Codec ",
+	}
+	if err := named.SaveTo(path); err != nil {
+		t.Fatalf("SaveTo named: %v", err)
+	}
+	got, err := LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom named: %v", err)
+	}
+	if got.GardopRXDevice != "USB Audio Codec" || got.GardopTXDevice != "USB Audio Codec" {
+		t.Fatalf("named gardop devices = %q %q", got.GardopRXDevice, got.GardopTXDevice)
+	}
+	if got.IonLinkInDev != "USB Audio Codec" || got.IonLinkOutDev != "USB Audio Codec" {
+		t.Fatalf("named ionlink devices = %q %q", got.IonLinkInDev, got.IonLinkOutDev)
+	}
+
+	legacy := []byte(`{
+  "callsign": "W1AW",
+  "password": "pw",
+  "gardop_rx_device": "1",
+  "gardop_tx_device": "0",
+  "ionlink_in_dev": "default",
+  "ionlink_out_dev": "Default"
+}
+`)
+	if err := os.WriteFile(path, legacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err = LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom legacy: %v", err)
+	}
+	if got.GardopRXDevice != "1" || got.GardopTXDevice != "0" {
+		t.Fatalf("legacy integer devices = %q %q", got.GardopRXDevice, got.GardopTXDevice)
+	}
+	if got.IonLinkInDev != "" || got.IonLinkOutDev != "" {
+		t.Fatalf("default ionlink devices = %q %q", got.IonLinkInDev, got.IonLinkOutDev)
+	}
+}
+
 func TestMigrateV01ConfigPreservesTelnetAndFillsDefaults(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")

@@ -104,6 +104,8 @@ type Config struct {
 	IonLinkBandwidth string `json:"ionlink_bandwidth,omitempty"`
 	IonLinkManaged   bool   `json:"ionlink_managed,omitempty"`
 	IonLinkPath      string `json:"ionlink_path,omitempty"`
+	IonLinkInDev     string `json:"ionlink_in_dev,omitempty"`
+	IonLinkOutDev    string `json:"ionlink_out_dev,omitempty"`
 	IonLinkFlags     string `json:"ionlink_flags,omitempty"`
 
 	RigMode    string `json:"rig_mode,omitempty"`
@@ -263,14 +265,16 @@ func (c Config) Normalize() Config {
 	c.ARDOPBandwidth = strings.ToUpper(strings.TrimSpace(c.ARDOPBandwidth))
 	c.GardopPath = strings.TrimSpace(c.GardopPath)
 	c.GardopAudio = normalizeGardopAudio(c.GardopAudio)
-	c.GardopRXDevice = strings.TrimSpace(c.GardopRXDevice)
-	c.GardopTXDevice = strings.TrimSpace(c.GardopTXDevice)
+	c.GardopRXDevice = normalizeAudioDevice(c.GardopRXDevice)
+	c.GardopTXDevice = normalizeAudioDevice(c.GardopTXDevice)
 	c.GardopRig = normalizeGardopRig(c.GardopRig)
 	c.GardopRigAddr = strings.TrimSpace(c.GardopRigAddr)
 	c.GardopStatusAddr = strings.TrimSpace(c.GardopStatusAddr)
 	c.IonLinkAddress = strings.TrimSpace(c.IonLinkAddress)
 	c.IonLinkBandwidth = normalizeIonLinkBandwidth(c.IonLinkBandwidth)
 	c.IonLinkPath = strings.TrimSpace(c.IonLinkPath)
+	c.IonLinkInDev = normalizeAudioDevice(c.IonLinkInDev)
+	c.IonLinkOutDev = normalizeAudioDevice(c.IonLinkOutDev)
 	c.IonLinkFlags = strings.TrimSpace(c.IonLinkFlags)
 	c.RigMode = normalizeRigMode(c.RigMode)
 	c.RigAddress = strings.TrimSpace(c.RigAddress)
@@ -544,6 +548,14 @@ func validIonLinkBandwidth(bw string) bool {
 		}
 	}
 	return false
+}
+
+func normalizeAudioDevice(device string) string {
+	device = strings.TrimSpace(device)
+	if device == "" || strings.EqualFold(device, "default") {
+		return ""
+	}
+	return device
 }
 
 func normalizeGardopAudio(audio string) string {

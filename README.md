@@ -6,7 +6,7 @@ It is a Qt 6 GUI application written in Go. Mailbox, configuration, session, rig
 
 ## Architecture
 
-- **Go** application logic (`internal/config`, `internal/mailstore`, `internal/session`, `internal/rig`, `internal/rmslist`, `internal/prop`, `internal/ionlink`, `internal/tnc`, `internal/telemetry`, `internal/version`). Rig control uses Hamlib's `rigctld` TCP protocol and can supervise a local `rigctld` process; it does not use CGO `libhamlib`.
+- **Go** application logic (`internal/audio`, `internal/config`, `internal/mailstore`, `internal/session`, `internal/rig`, `internal/rmslist`, `internal/prop`, `internal/ionlink`, `internal/tnc`, `internal/telemetry`, `internal/version`). Rig control uses Hamlib's `rigctld` TCP protocol and can supervise a local `rigctld` process; it does not use CGO `libhamlib`.
 - **Companion `gardop` binary** shipped next to `hammail`. HamMail launches that separate executable for managed ARDOP; `gardop` is never compiled into the HamMail binary.
 - **[wl2k-go](https://github.com/la5nta/wl2k-go)** as a library for the Winlink B2F protocol, Telnet transport, ARDOP TNC host protocol, and Pat-compatible mailbox directories (`in`, `out`, `sent`, `archive`)
 - **[miqt](https://github.com/mappu/miqt)** Qt 6 bindings (`github.com/mappu/miqt/qt6`) for the native desktop UI
@@ -57,7 +57,7 @@ go build -ldflags "-X github.com/e14tech/hammail/internal/version.buildVersion=0
 Pure-Go packages can be tested without Qt:
 
 ```bash
-go test -race ./internal/config/... ./internal/mailstore/... ./internal/session/... ./internal/rig/... ./internal/rmslist/... ./internal/prop/... ./internal/ionlink/... ./internal/tnc/... ./internal/telemetry/... ./internal/version/...
+go test -race ./internal/audio/... ./internal/config/... ./internal/mailstore/... ./internal/session/... ./internal/rig/... ./internal/rmslist/... ./internal/prop/... ./internal/ionlink/... ./internal/tnc/... ./internal/telemetry/... ./internal/version/...
 ```
 
 ### Linux
@@ -156,7 +156,7 @@ In **Settings → gardop companion TNC**:
 - **Binary Path**: blank/`gardop` for companion discovery, or an absolute path to another `gardop` build
 - **Status JSON Address**: optional TCP NDJSON telemetry endpoint (`--status-addr`)
 - **Audio Backend**: `auto`, `malgo`, `nosound`, or `wav`
-- **RX Device** / **TX Device**: capture and playback device index or name substring
+- **Audio Input** / **Audio Output**: live capture and playback device names from `gardop --list-audio`, with **Refresh** for newly plugged USB interfaces. HamMail stores the stable device name rather than a malgo integer index. Existing configs that still contain an integer index or `default` continue to load.
 - **Rig**: `none`, `rigctld`, `flrig`, or `xmlrpc`
 - **Rig Address**: passed as `--rig-addr`
 - **TX Delay (ms)**: passed as `--tx-delay-ms` (default 100)
@@ -167,7 +167,7 @@ Managed gardop is started with:
 gardop --port 8515 --call N0CALL --grid FN31 --audio auto --rig none --tx-delay-ms 100 --status-json --fft-hz 12
 ```
 
-Optional `--rx-device`, `--tx-device`, `--rig-addr`, and `--status-addr` are added when those Settings fields are set. If a custom `gardop` build does not advertise `--status-json`, `--status-addr`, or `--fft-hz`, HamMail omits the unsupported flags and continues. HamMail waits until the command port accepts TCP, reads NDJSON telemetry from gardop stdout, logs gardop stderr into the Session dialog, and stops the process on disconnect or application exit.
+Optional `--rx-device`, `--tx-device`, `--rig-addr`, and `--status-addr` are added when those Settings fields are set. Saved audio device names are passed to gardop as `--rx-device` / `--tx-device`. If a saved value is a legacy integer index, HamMail maps it to the current live device name before launch so a reboot or USB reordering does not silently select a different sound card. If a custom `gardop` build does not advertise `--status-json`, `--status-addr`, or `--fft-hz`, HamMail omits the unsupported flags and continues. HamMail waits until the command port accepts TCP, reads NDJSON telemetry from gardop stdout, logs gardop stderr into the Session dialog, and stops the process on disconnect or application exit.
 
 The shared telemetry schema is newline-delimited JSON:
 
@@ -209,6 +209,7 @@ In **Settings → IonLink TNC**:
 - **TNC Address**: command host/port (default `127.0.0.1:8300`)
 - **Bandwidth (Hz)**: `500` or `2300`
 - **Auto-launch local ionlink**: start `ionlink --port <n> --call <call> --bw <500|2300>` plus any extra flags
+- **Audio Input** / **Audio Output**: live capture and playback device names from `ionlink --list-audio`, with **Refresh**. HamMail stores the stable device name and passes `--in-dev` / `--out-dev` when launching a managed ionlink process
 - **Binary Path** and **Extra Flags** for the managed process
 
 **Connect (IonLink)** uses the same gateway picker and Session dialog as ARDOP. During the session HamMail shows live SNR, gear, PTT, and buffer telemetry from the TNC.

@@ -10,8 +10,10 @@ import (
 	qt "github.com/mappu/miqt/qt6"
 	"github.com/mappu/miqt/qt6/mainthread"
 
+	"github.com/e14tech/hammail/internal/audio"
 	"github.com/e14tech/hammail/internal/config"
 	"github.com/e14tech/hammail/internal/rig"
+	"github.com/e14tech/hammail/internal/tnc"
 )
 
 const (
@@ -35,18 +37,24 @@ type settingsDialog struct {
 
 	gardopPath       *qt.QLineEdit
 	gardopAudio      *qt.QComboBox
-	gardopRX         *qt.QLineEdit
-	gardopTX         *qt.QLineEdit
+	gardopRX         *qt.QComboBox
+	gardopTX         *qt.QComboBox
 	gardopRig        *qt.QComboBox
 	gardopRigAddr    *qt.QLineEdit
 	gardopDelay      *qt.QLineEdit
 	gardopStatusAddr *qt.QLineEdit
+	gardopCapture    []audio.Device
+	gardopPlayback   []audio.Device
 
-	ionAddr    *qt.QLineEdit
-	ionBW      *qt.QComboBox
-	ionManaged *qt.QCheckBox
-	ionPath    *qt.QLineEdit
-	ionFlags   *qt.QLineEdit
+	ionAddr     *qt.QLineEdit
+	ionBW       *qt.QComboBox
+	ionManaged  *qt.QCheckBox
+	ionPath     *qt.QLineEdit
+	ionRX       *qt.QComboBox
+	ionTX       *qt.QComboBox
+	ionFlags    *qt.QLineEdit
+	ionCapture  []audio.Device
+	ionPlayback []audio.Device
 
 	rigMode      *qt.QComboBox
 	rigAddr      *qt.QLineEdit
@@ -145,10 +153,12 @@ func newSettingsDialog(parent *qt.QWidget, cfg config.Config, onInitialize func(
 	d.gardopAudio = qt.NewQComboBox2()
 	d.gardopAudio.AddItems(config.GardopAudioBackends)
 	d.gardopAudio.SetCurrentText(cfg.GardopAudio)
-	d.gardopRX = qt.NewQLineEdit3(cfg.GardopRXDevice)
-	d.gardopRX.SetPlaceholderText("Capture device index or name")
-	d.gardopTX = qt.NewQLineEdit3(cfg.GardopTXDevice)
-	d.gardopTX.SetPlaceholderText("Playback device index or name")
+	d.gardopRX = newAudioCombo()
+	d.gardopTX = newAudioCombo()
+	gardopRefreshIn := qt.NewQPushButton3("Refresh")
+	gardopRefreshOut := qt.NewQPushButton3("Refresh")
+	gardopRXRow := audioDeviceRow(d.gardopRX, gardopRefreshIn)
+	gardopTXRow := audioDeviceRow(d.gardopTX, gardopRefreshOut)
 	d.gardopRig = qt.NewQComboBox2()
 	d.gardopRig.AddItems(config.GardopRigModes)
 	d.gardopRig.SetCurrentText(cfg.GardopRig)
@@ -159,13 +169,22 @@ func newSettingsDialog(parent *qt.QWidget, cfg config.Config, onInitialize func(
 	d.gardopStatusAddr.SetPlaceholderText("optional NDJSON TCP, e.g. 127.0.0.1:8517")
 	gardopForm.AddRow3("Binary Path", d.gardopPath.QWidget)
 	gardopForm.AddRow3("Audio Backend", d.gardopAudio.QWidget)
-	gardopForm.AddRow3("RX Device", d.gardopRX.QWidget)
-	gardopForm.AddRow3("TX Device", d.gardopTX.QWidget)
+	gardopForm.AddRow3("Audio Input", gardopRXRow)
+	gardopForm.AddRow3("Audio Output", gardopTXRow)
 	gardopForm.AddRow3("Rig", d.gardopRig.QWidget)
 	gardopForm.AddRow3("Rig Address", d.gardopRigAddr.QWidget)
 	gardopForm.AddRow3("TX Delay (ms)", d.gardopDelay.QWidget)
 	gardopForm.AddRow3("Status JSON Address", d.gardopStatusAddr.QWidget)
 	innerLayout.AddWidget(gardopBox.QWidget)
+	d.reloadGardopAudio(cfg.GardopRXDevice, cfg.GardopTXDevice)
+	reloadGardop := func() {
+		d.reloadGardopAudio(comboText(d.gardopRX), comboText(d.gardopTX))
+	}
+	gardopRefreshIn.OnClicked(reloadGardop)
+	gardopRefreshOut.OnClicked(reloadGardop)
+	d.gardopPath.OnEditingFinished(func() {
+		d.reloadGardopAudio(comboText(d.gardopRX), comboText(d.gardopTX))
+	})
 
 	ionBox := qt.NewQGroupBox3("IonLink TNC")
 	ionForm := qt.NewQFormLayout2()
@@ -179,14 +198,31 @@ func newSettingsDialog(parent *qt.QWidget, cfg config.Config, onInitialize func(
 	d.ionManaged.SetChecked(cfg.IonLinkManaged)
 	d.ionPath = qt.NewQLineEdit3(cfg.IonLinkPath)
 	d.ionPath.SetPlaceholderText(config.DefaultIonLinkPath)
+	d.ionRX = newAudioCombo()
+	d.ionTX = newAudioCombo()
+	ionRefreshIn := qt.NewQPushButton3("Refresh")
+	ionRefreshOut := qt.NewQPushButton3("Refresh")
+	ionRXRow := audioDeviceRow(d.ionRX, ionRefreshIn)
+	ionTXRow := audioDeviceRow(d.ionTX, ionRefreshOut)
 	d.ionFlags = qt.NewQLineEdit3(cfg.IonLinkFlags)
 	d.ionFlags.SetPlaceholderText("Extra ionlink flags")
 	ionForm.AddRow3("TNC Address", d.ionAddr.QWidget)
 	ionForm.AddRow3("Bandwidth (Hz)", d.ionBW.QWidget)
 	ionForm.AddRow3("Managed", d.ionManaged.QWidget)
 	ionForm.AddRow3("Binary Path", d.ionPath.QWidget)
+	ionForm.AddRow3("Audio Input", ionRXRow)
+	ionForm.AddRow3("Audio Output", ionTXRow)
 	ionForm.AddRow3("Extra Flags", d.ionFlags.QWidget)
 	innerLayout.AddWidget(ionBox.QWidget)
+	d.reloadIonLinkAudio(cfg.IonLinkInDev, cfg.IonLinkOutDev)
+	reloadIonLink := func() {
+		d.reloadIonLinkAudio(comboText(d.ionRX), comboText(d.ionTX))
+	}
+	ionRefreshIn.OnClicked(reloadIonLink)
+	ionRefreshOut.OnClicked(reloadIonLink)
+	d.ionPath.OnEditingFinished(func() {
+		d.reloadIonLinkAudio(comboText(d.ionRX), comboText(d.ionTX))
+	})
 
 	d.buildRigControls(innerLayout, cfg)
 
@@ -475,8 +511,8 @@ func (d *settingsDialog) config() config.Config {
 		ARDOPCWID:        d.ardopCWID.IsChecked(),
 		GardopPath:       d.gardopPath.Text(),
 		GardopAudio:      d.gardopAudio.CurrentText(),
-		GardopRXDevice:   d.gardopRX.Text(),
-		GardopTXDevice:   d.gardopTX.Text(),
+		GardopRXDevice:   audio.ConfigValue(comboText(d.gardopRX), d.gardopCapture),
+		GardopTXDevice:   audio.ConfigValue(comboText(d.gardopTX), d.gardopPlayback),
 		GardopRig:        d.gardopRig.CurrentText(),
 		GardopRigAddr:    d.gardopRigAddr.Text(),
 		GardopTXDelayMs:  delay,
@@ -485,6 +521,8 @@ func (d *settingsDialog) config() config.Config {
 		IonLinkBandwidth: d.ionBW.CurrentText(),
 		IonLinkManaged:   d.ionManaged.IsChecked(),
 		IonLinkPath:      d.ionPath.Text(),
+		IonLinkInDev:     audio.ConfigValue(comboText(d.ionRX), d.ionCapture),
+		IonLinkOutDev:    audio.ConfigValue(comboText(d.ionTX), d.ionPlayback),
 		IonLinkFlags:     d.ionFlags.Text(),
 		RigMode:          mode,
 		RigAddress:       addr,
@@ -499,6 +537,74 @@ func (d *settingsDialog) config() config.Config {
 		RigctldArgs:      d.rigctldArgs.Text(),
 		PropEngine:       propEngineFromLabel(d.propEngine.CurrentText()),
 	}.Normalize()
+}
+
+func newAudioCombo() *qt.QComboBox {
+	box := qt.NewQComboBox2()
+	box.SetEditable(true)
+	box.SetInsertPolicy(qt.QComboBox__NoInsert)
+	box.SetMaxVisibleItems(16)
+	return box
+}
+
+func audioDeviceRow(box *qt.QComboBox, refresh *qt.QPushButton) *qt.QWidget {
+	row := qt.NewQWidget2()
+	layout := qt.NewQHBoxLayout(row)
+	row.SetLayout(layout.QLayout)
+	layout.AddWidget(box.QWidget)
+	if refresh != nil {
+		layout.AddWidget(refresh.QWidget)
+	}
+	box.SetSizePolicy2(qt.QSizePolicy__Expanding, qt.QSizePolicy__Fixed)
+	return row
+}
+
+func (d *settingsDialog) reloadGardopAudio(rx, tx string) {
+	path := strings.TrimSpace(d.gardopPath.Text())
+	if path == "" {
+		path = config.DefaultGardopPath
+	}
+	if resolved, err := tnc.DiscoverGardop(path, ""); err == nil && resolved != "" {
+		path = resolved
+	}
+	cat := audio.List(audio.ListOptions{Modem: audio.ModemGardop, Binary: path})
+	d.gardopCapture = cat.Capture
+	d.gardopPlayback = cat.Playback
+	fillAudioCombo(d.gardopRX, cat.Capture, rx)
+	fillAudioCombo(d.gardopTX, cat.Playback, tx)
+}
+
+func (d *settingsDialog) reloadIonLinkAudio(rx, tx string) {
+	path := strings.TrimSpace(d.ionPath.Text())
+	if path == "" {
+		path = config.DefaultIonLinkPath
+	}
+	cat := audio.List(audio.ListOptions{Modem: audio.ModemIonLink, Binary: path})
+	d.ionCapture = cat.Capture
+	d.ionPlayback = cat.Playback
+	fillAudioCombo(d.ionRX, cat.Capture, rx)
+	fillAudioCombo(d.ionTX, cat.Playback, tx)
+}
+
+func fillAudioCombo(box *qt.QComboBox, devices []audio.Device, saved string) {
+	if box == nil {
+		return
+	}
+	choices := audio.Choices(devices, saved)
+	selected := audio.SelectedChoice(devices, saved)
+	box.Clear()
+	for _, choice := range choices {
+		box.AddItem(choice.Label)
+	}
+	if selected == "" {
+		box.SetCurrentIndex(0)
+		return
+	}
+	if idx := box.FindText(selected); idx >= 0 {
+		box.SetCurrentIndex(idx)
+		return
+	}
+	box.SetEditText(selected)
 }
 
 func comboText(box *qt.QComboBox) string {

@@ -76,6 +76,32 @@ func TestIonLinkArgs(t *testing.T) {
 	}
 }
 
+func TestIonLinkArgsAudioDevices(t *testing.T) {
+	args := IonLinkArgs(IonLinkConfig{
+		Port:      8300,
+		Call:      "n0call",
+		Bandwidth: 2300,
+		InDev:     "USB Audio Codec",
+		OutDev:    "USB Audio Codec",
+	})
+	got := strings.Join(args, " ")
+	want := "--port 8300 --call N0CALL --bw 2300 --in-dev USB Audio Codec --out-dev USB Audio Codec"
+	if got != want {
+		t.Fatalf("IonLinkArgs audio = %q, want %q", got, want)
+	}
+
+	args = IonLinkArgs(IonLinkConfig{
+		Call:   "n0call",
+		InDev:  "USB Audio Codec",
+		OutDev: "USB Audio Codec",
+		Flags:  "--in-dev custom-in --out-dev custom-out",
+	})
+	got = strings.Join(args, " ")
+	if strings.Count(got, "--in-dev") != 1 || !strings.Contains(got, "--in-dev custom-in") {
+		t.Fatalf("extra flags should win for --in-dev: %s", got)
+	}
+}
+
 func TestPortFromAddrAndReadyAddr(t *testing.T) {
 	port, err := PortFromAddr("127.0.0.1:8515", 1)
 	if err != nil || port != 8515 {
