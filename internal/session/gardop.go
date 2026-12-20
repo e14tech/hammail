@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/e14tech/hammail/internal/audio"
 	"github.com/e14tech/hammail/internal/config"
 	"github.com/e14tech/hammail/internal/telemetry"
 	"github.com/e14tech/hammail/internal/tnc"
@@ -65,13 +66,14 @@ func (m *ManagedARDOP) Start(ctx context.Context) error {
 	if (statusJSON || passStatusAddr) && tnc.SupportsFlag(path, "--fft-hz") {
 		fftHz = tnc.DefaultGardopFFTHz
 	}
+	rxDevice, txDevice := resolveGardopAudio(path, m.RXDevice, m.TXDevice)
 	cfg := tnc.GardopConfig{
 		Path:       path,
 		Port:       port,
 		Call:       m.Call,
 		Grid:       grid,
-		RXDevice:   m.RXDevice,
-		TXDevice:   m.TXDevice,
+		RXDevice:   rxDevice,
+		TXDevice:   txDevice,
 		Audio:      m.Audio,
 		Rig:        m.Rig,
 		RigAddr:    m.RigAddr,
@@ -195,6 +197,19 @@ func (m *ManagedARDOP) tcpLive() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.tcpSeen
+}
+
+func resolveGardopAudio(path, rx, tx string) (string, string) {
+	cat := audio.List(audio.ListOptions{Modem: audio.ModemGardop, Binary: path})
+	rxArg, err := audio.LaunchArg(rx, cat.Capture, audio.ModemGardop)
+	if err != nil {
+		rxArg = strings.TrimSpace(rx)
+	}
+	txArg, err := audio.LaunchArg(tx, cat.Playback, audio.ModemGardop)
+	if err != nil {
+		txArg = strings.TrimSpace(tx)
+	}
+	return rxArg, txArg
 }
 
 func resolveGardopPath(configured string) (string, error) {

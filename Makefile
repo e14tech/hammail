@@ -40,7 +40,7 @@ bundle: hammail gardop
 	@echo "wrote hammail-$(VERSION)-companion.tar.gz with companion $(GARDOP_BIN)"
 
 test:
-	$(GO) test ./internal/config/... ./internal/mailstore/... ./internal/session/... ./internal/rig/... ./internal/rmslist/... ./internal/prop/... ./internal/ionlink/... ./internal/tnc/... ./internal/telemetry/... ./internal/version/...
+	$(GO) test ./internal/audio/... ./internal/config/... ./internal/mailstore/... ./internal/session/... ./internal/rig/... ./internal/rmslist/... ./internal/prop/... ./internal/ionlink/... ./internal/tnc/... ./internal/telemetry/... ./internal/version/...
 
 clean:
 	rm -rf $(DIST) .deps hammail-$(VERSION)-companion.tar.gz

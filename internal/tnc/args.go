@@ -45,6 +45,8 @@ type IonLinkConfig struct {
 	Port      int
 	Call      string
 	Bandwidth int
+	InDev     string
+	OutDev    string
 	Flags     string
 }
 
@@ -87,6 +89,12 @@ func IonLinkArgs(cfg IonLinkConfig) []string {
 		"--port", strconv.Itoa(cfg.Port),
 		"--call", cfg.Call,
 		"--bw", strconv.Itoa(cfg.Bandwidth),
+	}
+	if cfg.InDev != "" && !flagPresent(cfg.Flags, "--in-dev") {
+		args = append(args, "--in-dev", cfg.InDev)
+	}
+	if cfg.OutDev != "" && !flagPresent(cfg.Flags, "--out-dev") {
+		args = append(args, "--out-dev", cfg.OutDev)
 	}
 	if extra := strings.Fields(cfg.Flags); len(extra) > 0 {
 		args = append(args, extra...)
@@ -131,8 +139,29 @@ func (c IonLinkConfig) normalized() IonLinkConfig {
 	if c.Bandwidth != 500 {
 		c.Bandwidth = DefaultIonLinkBW
 	}
+	c.InDev = strings.TrimSpace(c.InDev)
+	c.OutDev = strings.TrimSpace(c.OutDev)
+	if strings.EqualFold(c.InDev, "default") {
+		c.InDev = ""
+	}
+	if strings.EqualFold(c.OutDev, "default") {
+		c.OutDev = ""
+	}
 	c.Flags = strings.TrimSpace(c.Flags)
 	return c
+}
+
+func flagPresent(flags, name string) bool {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return false
+	}
+	for _, field := range strings.Fields(flags) {
+		if field == name || strings.HasPrefix(field, name+"=") {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizeGardopRig(rig string) string {

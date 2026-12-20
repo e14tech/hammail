@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/e14tech/hammail/internal/audio"
 	"github.com/e14tech/hammail/internal/ionlink"
 	"github.com/e14tech/hammail/internal/rig"
 	"github.com/e14tech/hammail/internal/tnc"
@@ -26,6 +27,8 @@ type IonLinkDialer struct {
 	Bandwidth   string
 	Managed     bool
 	BinaryPath  string
+	InDev       string
+	OutDev      string
 	Flags       string
 	Rig         rig.Controller
 	DialHz      int64
@@ -125,12 +128,21 @@ func (d *IonLinkDialer) startManaged(ctx context.Context, addr, mycall string) e
 	if path == "" {
 		path = tnc.DefaultIonLinkPath
 	}
+	inDev, outDev := resolveIonLinkAudio(path, d.InDev, d.OutDev)
 	ready := tnc.LoopbackReadyAddr(addr, port)
 	d.logf("Starting managed IonLink TNC %s", path)
 	proc, err := tnc.Start(ctx, tnc.Spec{
-		Name:      "ionlink",
-		Path:      path,
-		Args:      tnc.IonLinkArgs(tnc.IonLinkConfig{Path: path, Port: port, Call: mycall, Bandwidth: parseIonLinkBandwidth(d.Bandwidth), Flags: d.Flags}),
+		Name: "ionlink",
+		Path: path,
+		Args: tnc.IonLinkArgs(tnc.IonLinkConfig{
+			Path:      path,
+			Port:      port,
+			Call:      mycall,
+			Bandwidth: parseIonLinkBandwidth(d.Bandwidth),
+			InDev:     inDev,
+			OutDev:    outDev,
+			Flags:     d.Flags,
+		}),
 		ReadyAddr: ready,
 		OnLog:     d.OnLog,
 	})
@@ -141,6 +153,19 @@ func (d *IonLinkDialer) startManaged(ctx context.Context, addr, mycall string) e
 	d.proc = proc
 	d.mu.Unlock()
 	return nil
+}
+
+func resolveIonLinkAudio(path, inDev, outDev string) (string, string) {
+	cat := audio.List(audio.ListOptions{Modem: audio.ModemIonLink, Binary: path})
+	inArg, err := audio.LaunchArg(inDev, cat.Capture, audio.ModemIonLink)
+	if err != nil {
+		inArg = strings.TrimSpace(inDev)
+	}
+	outArg, err := audio.LaunchArg(outDev, cat.Playback, audio.ModemIonLink)
+	if err != nil {
+		outArg = strings.TrimSpace(outDev)
+	}
+	return inArg, outArg
 }
 
 func (d *IonLinkDialer) stopManaged() error {

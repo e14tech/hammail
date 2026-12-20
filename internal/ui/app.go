@@ -896,6 +896,8 @@ func (a *App) runIonLinkSession(ctx context.Context, cfg config.Config, store *m
 		Bandwidth:  cfg.IonLinkBandwidth,
 		Managed:    cfg.IonLinkManaged,
 		BinaryPath: cfg.IonLinkPath,
+		InDev:      cfg.IonLinkInDev,
+		OutDev:     cfg.IonLinkOutDev,
 		Flags:      cfg.IonLinkFlags,
 		Rig:        controller,
 		DialHz:     int64(target.DialKHz*1000 + 0.5),
