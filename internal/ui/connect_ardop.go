@@ -14,6 +14,7 @@ import (
 	"github.com/e14tech/hammail/internal/config"
 	"github.com/e14tech/hammail/internal/prop"
 	"github.com/e14tech/hammail/internal/rmslist"
+	"github.com/e14tech/hammail/internal/telemetry"
 )
 
 const (
@@ -42,6 +43,12 @@ type ardopConnectDialog struct {
 	freq      *qt.QLineEdit
 	connect   *qt.QPushButton
 
+	monitorBox    *qt.QWidget
+	monitorToggle *qt.QCheckBox
+	monitorPop    *qt.QPushButton
+	monitor       *tncMonitorPanel
+	onPopOut      func()
+
 	cfg      config.Config
 	channels []gatewayRow
 	visible  []gatewayRow
@@ -61,8 +68,7 @@ type ardopTarget struct {
 }
 
 const (
-	transportLabelARDOP   = "ARDOP (external TNC)"
-	transportLabelGardop  = "gardop (managed local TNC)"
+	transportLabelARDOP   = "gardop (ARDOP)"
 	transportLabelIonLink = "IonLink"
 )
 
@@ -72,7 +78,7 @@ func newARDOPConnectDialog(parent *qt.QWidget, cfg config.Config, transport stri
 		cfg:    cfg,
 	}
 	d.dialog.SetWindowTitle("Connect")
-	d.dialog.Resize(1080, 640)
+	d.dialog.Resize(1080, 860)
 
 	layout := qt.NewQVBoxLayout(d.dialog.QWidget)
 	d.dialog.SetLayout(layout.QLayout)
@@ -81,11 +87,16 @@ func newARDOPConnectDialog(parent *qt.QWidget, cfg config.Config, transport stri
 	layout.AddLayout(transportRow.QLayout)
 	transportLabel := qt.NewQLabel5("Transport", d.dialog.QWidget)
 	d.transport = qt.NewQComboBox2()
-	d.transport.AddItems([]string{transportLabelARDOP, transportLabelGardop, transportLabelIonLink})
+	d.transport.AddItems([]string{transportLabelARDOP, transportLabelIonLink})
 	d.transport.SetCurrentText(transportLabelFor(transport, cfg))
+	d.monitorToggle = qt.NewQCheckBox3("TNC Monitor")
+	d.monitorToggle.SetChecked(true)
+	d.monitorPop = qt.NewQPushButton3("Pop Out")
 	transportRow.AddWidget(transportLabel.QWidget)
 	transportRow.AddWidget(d.transport.QWidget)
 	transportRow.AddStretch()
+	transportRow.AddWidget(d.monitorToggle.QWidget)
+	transportRow.AddWidget(d.monitorPop.QWidget)
 
 	filterRow := qt.NewQHBoxLayout2()
 	layout.AddLayout(filterRow.QLayout)
@@ -131,6 +142,16 @@ func newARDOPConnectDialog(parent *qt.QWidget, cfg config.Config, transport stri
 	form.AddRow3("Target Callsign", d.call.QWidget)
 	form.AddRow3("Dial Frequency (kHz)", d.freq.QWidget)
 
+	d.monitorBox = qt.NewQWidget(d.dialog.QWidget)
+	monitorLayout := qt.NewQVBoxLayout(d.monitorBox)
+	d.monitorBox.SetLayout(monitorLayout.QLayout)
+	monitorTitle := qt.NewQLabel5("TNC Monitor", d.monitorBox)
+	monitorTitle.SetStyleSheet("font-weight:600;")
+	monitorLayout.AddWidget(monitorTitle.QWidget)
+	d.monitor = newTNCMonitorPanel(d.monitorBox)
+	monitorLayout.AddWidget(d.monitor.root)
+	layout.AddWidget(d.monitorBox)
+
 	btnRow := qt.NewQHBoxLayout2()
 	layout.AddLayout(btnRow.QLayout)
 	cancel := qt.NewQPushButton3("Cancel")
@@ -148,6 +169,14 @@ func newARDOPConnectDialog(parent *qt.QWidget, cfg config.Config, transport stri
 	d.table.OnCellDoubleClicked(func(row, _ int) {
 		d.fillFromRow(row)
 		d.dialog.Accept()
+	})
+	d.monitorToggle.OnToggled(func(on bool) {
+		d.monitorBox.SetVisible(on)
+	})
+	d.monitorPop.OnClicked(func() {
+		if d.onPopOut != nil {
+			d.onPopOut()
+		}
 	})
 	cancel.OnClicked(func() { d.dialog.Reject() })
 	d.connect.OnClicked(func() {
@@ -184,29 +213,23 @@ func (d *ardopConnectDialog) target() (ardopTarget, error) {
 }
 
 func transportLabelFor(transport string, cfg config.Config) string {
-	switch transport {
-	case config.TransportIonLink:
+	if transport == config.TransportIonLink {
 		return transportLabelIonLink
-	case config.TransportGardop:
-		return transportLabelGardop
-	case config.TransportARDOP:
-		return transportLabelARDOP
-	}
-	if cfg.ManagedGardop() {
-		return transportLabelGardop
 	}
 	return transportLabelARDOP
 }
 
-func transportFromLabel(label string) string {
-	switch label {
-	case transportLabelGardop:
-		return config.TransportGardop
-	case transportLabelIonLink:
-		return config.TransportIonLink
-	default:
-		return config.TransportARDOP
+func (d *ardopConnectDialog) applyTelemetry(ev telemetry.Event) {
+	if d != nil && d.monitor != nil {
+		d.monitor.applyEvent(ev)
 	}
+}
+
+func transportFromLabel(label string) string {
+	if label == transportLabelIonLink {
+		return config.TransportIonLink
+	}
+	return config.TransportARDOP
 }
 
 func (d *ardopConnectDialog) loadList(force bool) {

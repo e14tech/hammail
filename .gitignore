@@ -1,5 +1,10 @@
 /hammail
 /hammail.exe
+/gardop
+/gardop.exe
+/dist/
+/.deps/
+/hammail-*-companion.tar.gz
 *.test
 *.out
 .idea/

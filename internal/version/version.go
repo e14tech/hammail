@@ -7,11 +7,11 @@ import (
 )
 
 // Default is the fallback version for local builds from a checkout.
-const Default = "0.5.2"
+const Default = "0.6.0"
 
 // buildVersion is overridden at link time:
 //
-//	go build -ldflags "-X github.com/e14tech/hammail/internal/version.buildVersion=0.5.2"
+//	go build -ldflags "-X github.com/e14tech/hammail/internal/version.buildVersion=0.6.0"
 var buildVersion string
 
 // readBuildInfo is replaced in tests.
@@ -59,7 +59,7 @@ func moduleRelease(v string) string {
 }
 
 // normalize strips surrounding space and any leading "v" so callers can format
-// "v"+String() without producing "vv0.5.2".
+// "v"+String() without producing "vv0.6.0".
 func normalize(v string) string {
 	v = strings.TrimSpace(v)
 	trimmed := strings.TrimLeft(v, "vV")

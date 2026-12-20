@@ -46,8 +46,8 @@ func TestLoadMissingFileReturnsDefaults(t *testing.T) {
 	if cfg.PropEngine != PropEngineBuiltin {
 		t.Errorf("PropEngine = %q, want %q", cfg.PropEngine, PropEngineBuiltin)
 	}
-	if cfg.ARDOPMode != ARDOPModeExternal {
-		t.Errorf("ARDOPMode = %q, want %q", cfg.ARDOPMode, ARDOPModeExternal)
+	if !cfg.ManagedGardop() {
+		t.Error("expected managed gardop for ARDOP")
 	}
 	if cfg.IonLinkAddress != DefaultIonLinkAddress {
 		t.Errorf("IonLinkAddress = %q, want %q", cfg.IonLinkAddress, DefaultIonLinkAddress)
@@ -76,7 +76,6 @@ func TestSaveLoadRoundTripAndPermissions(t *testing.T) {
 		ARDOPAddress:     " 127.0.0.1:8515 ",
 		ARDOPBandwidth:   "500max",
 		ARDOPCWID:        true,
-		ARDOPMode:        "gardop",
 		GardopPath:       " /usr/local/bin/gardop ",
 		GardopAudio:      "NOSOUND",
 		GardopRXDevice:   " USB ",
@@ -84,6 +83,7 @@ func TestSaveLoadRoundTripAndPermissions(t *testing.T) {
 		GardopRig:        "flrig",
 		GardopRigAddr:    " 127.0.0.1:12345 ",
 		GardopTXDelayMs:  150,
+		GardopStatusAddr: " 127.0.0.1:8517 ",
 		IonLinkAddress:   " 127.0.0.1:8300 ",
 		IonLinkBandwidth: "500",
 		IonLinkManaged:   true,
@@ -143,9 +143,6 @@ func TestSaveLoadRoundTripAndPermissions(t *testing.T) {
 	if got.PropEngine != PropEngineVOACAP {
 		t.Errorf("PropEngine = %q, want %q", got.PropEngine, PropEngineVOACAP)
 	}
-	if got.ARDOPMode != ARDOPModeGardop {
-		t.Errorf("ARDOPMode = %q, want gardop", got.ARDOPMode)
-	}
 	if got.GardopPath != "/usr/local/bin/gardop" {
 		t.Errorf("GardopPath = %q", got.GardopPath)
 	}
@@ -160,6 +157,9 @@ func TestSaveLoadRoundTripAndPermissions(t *testing.T) {
 	}
 	if got.GardopTXDelayMs != 150 {
 		t.Errorf("GardopTXDelayMs = %d", got.GardopTXDelayMs)
+	}
+	if got.GardopStatusAddr != "127.0.0.1:8517" {
+		t.Errorf("GardopStatusAddr = %q", got.GardopStatusAddr)
 	}
 	if got.IonLinkAddress != "127.0.0.1:8300" {
 		t.Errorf("IonLinkAddress = %q", got.IonLinkAddress)
@@ -215,8 +215,8 @@ func TestMigrateV01ConfigPreservesTelnetAndFillsDefaults(t *testing.T) {
 	if got.PropEngine != PropEngineBuiltin {
 		t.Errorf("PropEngine = %q, want builtin default", got.PropEngine)
 	}
-	if got.ARDOPMode != ARDOPModeExternal {
-		t.Errorf("ARDOPMode = %q, want external default", got.ARDOPMode)
+	if !got.ManagedGardop() {
+		t.Error("expected managed gardop default")
 	}
 	if got.IonLinkAddress != DefaultIonLinkAddress {
 		t.Errorf("IonLinkAddress = %q, want default", got.IonLinkAddress)
@@ -259,8 +259,28 @@ func TestMigrateV03ConfigFillsIonLinkAndGardopDefaults(t *testing.T) {
 	if got.GardopAudio != DefaultGardopAudio {
 		t.Errorf("GardopAudio = %q", got.GardopAudio)
 	}
-	if got.ManagedGardop() {
-		t.Error("v0.3 config should keep external ARDOP TNC")
+	if !got.ManagedGardop() {
+		t.Error("v0.3 config should use managed gardop")
+	}
+}
+
+func TestLegacyExternalARDOPModeIsIgnored(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	legacy := []byte(`{
+  "callsign": "W1AW",
+  "ardop_mode": "external"
+}
+`)
+	if err := os.WriteFile(path, legacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom: %v", err)
+	}
+	if !got.ManagedGardop() {
+		t.Fatal("legacy external ARDOP mode should still launch companion gardop")
 	}
 }
 
@@ -334,10 +354,6 @@ func TestValidateRejectsBadBandwidthAndRigMode(t *testing.T) {
 	cfg = Config{Callsign: "N0CALL", IonLinkBandwidth: "1200"}
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("expected invalid IonLink bandwidth error")
-	}
-	cfg = Config{Callsign: "N0CALL", ARDOPMode: "vara"}
-	if err := cfg.Validate(); err == nil {
-		t.Fatal("expected invalid ARDOP mode error")
 	}
 	cfg = Config{Callsign: "N0CALL", GardopAudio: "pulse"}
 	if err := cfg.Validate(); err == nil {

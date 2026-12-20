@@ -29,18 +29,18 @@ type settingsDialog struct {
 	mailbox  *qt.QLineEdit
 	telnet   *qt.QLineEdit
 
-	ardopMode *qt.QComboBox
 	ardopAddr *qt.QLineEdit
 	ardopBW   *qt.QComboBox
 	ardopCWID *qt.QCheckBox
 
-	gardopPath    *qt.QLineEdit
-	gardopAudio   *qt.QComboBox
-	gardopRX      *qt.QLineEdit
-	gardopTX      *qt.QLineEdit
-	gardopRig     *qt.QComboBox
-	gardopRigAddr *qt.QLineEdit
-	gardopDelay   *qt.QLineEdit
+	gardopPath       *qt.QLineEdit
+	gardopAudio      *qt.QComboBox
+	gardopRX         *qt.QLineEdit
+	gardopTX         *qt.QLineEdit
+	gardopRig        *qt.QComboBox
+	gardopRigAddr    *qt.QLineEdit
+	gardopDelay      *qt.QLineEdit
+	gardopStatusAddr *qt.QLineEdit
 
 	ionAddr    *qt.QLineEdit
 	ionBW      *qt.QComboBox
@@ -122,17 +122,9 @@ func newSettingsDialog(parent *qt.QWidget, cfg config.Config, onInitialize func(
 	form.AddRow3("Mailbox Directory", mboxRow)
 	form.AddRow3("Telnet Address", d.telnet.QWidget)
 
-	ardopBox := qt.NewQGroupBox3("ARDOP TNC")
+	ardopBox := qt.NewQGroupBox3("ARDOP / gardop")
 	ardopForm := qt.NewQFormLayout2()
 	ardopBox.QWidget.SetLayout(ardopForm.QLayout)
-	d.ardopMode = qt.NewQComboBox2()
-	d.ardopMode.AddItem("External ARDOP TNC")
-	d.ardopMode.AddItem("Managed gardop")
-	if cfg.ARDOPMode == config.ARDOPModeGardop {
-		d.ardopMode.SetCurrentText("Managed gardop")
-	} else {
-		d.ardopMode.SetCurrentText("External ARDOP TNC")
-	}
 	d.ardopAddr = qt.NewQLineEdit3(cfg.ARDOPAddress)
 	d.ardopAddr.SetPlaceholderText(config.DefaultARDOPAddress)
 	d.ardopBW = qt.NewQComboBox2()
@@ -140,17 +132,16 @@ func newSettingsDialog(parent *qt.QWidget, cfg config.Config, onInitialize func(
 	d.ardopBW.SetCurrentText(cfg.ARDOPBandwidth)
 	d.ardopCWID = qt.NewQCheckBox3("Send CW ID")
 	d.ardopCWID.SetChecked(cfg.ARDOPCWID)
-	ardopForm.AddRow3("TNC Mode", d.ardopMode.QWidget)
 	ardopForm.AddRow3("TNC Address", d.ardopAddr.QWidget)
 	ardopForm.AddRow3("ARQ Bandwidth", d.ardopBW.QWidget)
 	ardopForm.AddRow3("CW ID", d.ardopCWID.QWidget)
 	innerLayout.AddWidget(ardopBox.QWidget)
 
-	gardopBox := qt.NewQGroupBox3("gardop (managed local TNC)")
+	gardopBox := qt.NewQGroupBox3("gardop companion TNC")
 	gardopForm := qt.NewQFormLayout2()
 	gardopBox.QWidget.SetLayout(gardopForm.QLayout)
 	d.gardopPath = qt.NewQLineEdit3(cfg.GardopPath)
-	d.gardopPath.SetPlaceholderText(config.DefaultGardopPath)
+	d.gardopPath.SetPlaceholderText("companion gardop next to hammail, then PATH")
 	d.gardopAudio = qt.NewQComboBox2()
 	d.gardopAudio.AddItems(config.GardopAudioBackends)
 	d.gardopAudio.SetCurrentText(cfg.GardopAudio)
@@ -164,6 +155,8 @@ func newSettingsDialog(parent *qt.QWidget, cfg config.Config, onInitialize func(
 	d.gardopRigAddr = qt.NewQLineEdit3(cfg.GardopRigAddr)
 	d.gardopRigAddr.SetPlaceholderText("127.0.0.1:4532 or 127.0.0.1:12345")
 	d.gardopDelay = qt.NewQLineEdit3(strconv.Itoa(cfg.GardopTXDelayMs))
+	d.gardopStatusAddr = qt.NewQLineEdit3(cfg.GardopStatusAddr)
+	d.gardopStatusAddr.SetPlaceholderText("optional NDJSON TCP, e.g. 127.0.0.1:8517")
 	gardopForm.AddRow3("Binary Path", d.gardopPath.QWidget)
 	gardopForm.AddRow3("Audio Backend", d.gardopAudio.QWidget)
 	gardopForm.AddRow3("RX Device", d.gardopRX.QWidget)
@@ -171,6 +164,7 @@ func newSettingsDialog(parent *qt.QWidget, cfg config.Config, onInitialize func(
 	gardopForm.AddRow3("Rig", d.gardopRig.QWidget)
 	gardopForm.AddRow3("Rig Address", d.gardopRigAddr.QWidget)
 	gardopForm.AddRow3("TX Delay (ms)", d.gardopDelay.QWidget)
+	gardopForm.AddRow3("Status JSON Address", d.gardopStatusAddr.QWidget)
 	innerLayout.AddWidget(gardopBox.QWidget)
 
 	ionBox := qt.NewQGroupBox3("IonLink TNC")
@@ -457,10 +451,6 @@ func (d *settingsDialog) Exec() int {
 
 func (d *settingsDialog) config() config.Config {
 	mode := rigModeFromLabel(d.rigMode.CurrentText())
-	ardopMode := config.ARDOPModeExternal
-	if d.ardopMode.CurrentText() == "Managed gardop" {
-		ardopMode = config.ARDOPModeGardop
-	}
 	delay, _ := strconv.Atoi(strings.TrimSpace(d.gardopDelay.Text()))
 	modelID, _ := strconv.Atoi(strings.TrimSpace(d.rigModelID.Text()))
 	if modelID <= 0 {
@@ -483,7 +473,6 @@ func (d *settingsDialog) config() config.Config {
 		ARDOPAddress:     d.ardopAddr.Text(),
 		ARDOPBandwidth:   d.ardopBW.CurrentText(),
 		ARDOPCWID:        d.ardopCWID.IsChecked(),
-		ARDOPMode:        ardopMode,
 		GardopPath:       d.gardopPath.Text(),
 		GardopAudio:      d.gardopAudio.CurrentText(),
 		GardopRXDevice:   d.gardopRX.Text(),
@@ -491,6 +480,7 @@ func (d *settingsDialog) config() config.Config {
 		GardopRig:        d.gardopRig.CurrentText(),
 		GardopRigAddr:    d.gardopRigAddr.Text(),
 		GardopTXDelayMs:  delay,
+		GardopStatusAddr: d.gardopStatusAddr.Text(),
 		IonLinkAddress:   d.ionAddr.Text(),
 		IonLinkBandwidth: d.ionBW.CurrentText(),
 		IonLinkManaged:   d.ionManaged.IsChecked(),

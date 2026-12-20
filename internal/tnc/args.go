@@ -13,6 +13,7 @@ const (
 	DefaultGardopAudio   = "auto"
 	DefaultGardopRig     = "none"
 	DefaultGardopTXDelay = 100
+	DefaultGardopFFTHz   = 12
 	DefaultIonLinkPath   = "ionlink"
 	DefaultIonLinkBW     = 2300
 	GardopRigNone        = "none"
@@ -23,16 +24,19 @@ const (
 
 // GardopConfig is the managed gardop command line.
 type GardopConfig struct {
-	Path      string
-	Port      int
-	Call      string
-	Grid      string
-	RXDevice  string
-	TXDevice  string
-	Audio     string
-	Rig       string
-	RigAddr   string
-	TXDelayMs int
+	Path       string
+	Port       int
+	Call       string
+	Grid       string
+	RXDevice   string
+	TXDevice   string
+	Audio      string
+	Rig        string
+	RigAddr    string
+	TXDelayMs  int
+	StatusJSON bool
+	StatusAddr string
+	FFTHz      float64
 }
 
 // IonLinkConfig is the managed ionlink command line.
@@ -63,6 +67,15 @@ func GardopArgs(cfg GardopConfig) []string {
 	}
 	if cfg.RigAddr != "" {
 		args = append(args, "--rig-addr", cfg.RigAddr)
+	}
+	if cfg.StatusJSON {
+		args = append(args, "--status-json")
+	}
+	if cfg.StatusAddr != "" {
+		args = append(args, "--status-addr", cfg.StatusAddr)
+	}
+	if cfg.FFTHz > 0 {
+		args = append(args, "--fft-hz", strconv.FormatFloat(cfg.FFTHz, 'f', -1, 64))
 	}
 	return args
 }
@@ -99,6 +112,7 @@ func (c GardopConfig) normalized() GardopConfig {
 	}
 	c.Rig = normalizeGardopRig(c.Rig)
 	c.RigAddr = strings.TrimSpace(c.RigAddr)
+	c.StatusAddr = strings.TrimSpace(c.StatusAddr)
 	if c.TXDelayMs <= 0 {
 		c.TXDelayMs = DefaultGardopTXDelay
 	}

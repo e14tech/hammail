@@ -17,6 +17,7 @@ import (
 	"github.com/e14tech/hammail/internal/mailstore"
 	"github.com/e14tech/hammail/internal/rig"
 	"github.com/e14tech/hammail/internal/session"
+	"github.com/e14tech/hammail/internal/telemetry"
 	"github.com/e14tech/hammail/internal/version"
 )
 
@@ -60,6 +61,9 @@ type App struct {
 	sessionDlg    *sessionDialog
 	managedStop   func()
 	connectPicker *ardopConnectDialog
+	tncHub        *telemetry.Hub
+	tncPopout     *tncMonitorWindow
+	statusCancel  context.CancelFunc
 
 	rigMu  sync.Mutex
 	rigMgr *rig.Manager
@@ -87,6 +91,7 @@ func New() (*App, error) {
 		store:         store,
 		currentFolder: mailstore.Inbox,
 		rigMgr:        &rig.Manager{},
+		tncHub:        &telemetry.Hub{},
 	}
 	a.build()
 	a.refresh()
@@ -252,7 +257,7 @@ func (a *App) buildMenus() {
 	a.connectAct.OnTriggered(a.connectTelnet)
 	a.connectARDOPAct = sessionMenu.QWidget.AddActionWithText("Connect (&ARDOP)")
 	a.connectARDOPAct.SetShortcut(qt.NewQKeySequence2("Ctrl+Shift+K"))
-	a.connectARDOPAct.OnTriggered(func() { a.connectRadio(config.TransportARDOP) })
+	a.connectARDOPAct.OnTriggered(func() { a.connectRadio("") })
 	a.connectIonLinkAct = sessionMenu.QWidget.AddActionWithText("Connect (&IonLink)")
 	a.connectIonLinkAct.SetShortcut(qt.NewQKeySequence2("Ctrl+Alt+K"))
 	a.connectIonLinkAct.OnTriggered(func() { a.connectRadio(config.TransportIonLink) })
@@ -277,7 +282,7 @@ func (a *App) buildToolbar() {
 	a.connectToolAct = tb.QWidget.AddActionWithText("Connect (Telnet)")
 	a.connectToolAct.OnTriggered(a.connectTelnet)
 	a.connectARDOPTool = tb.QWidget.AddActionWithText("Connect (ARDOP)")
-	a.connectARDOPTool.OnTriggered(func() { a.connectRadio(config.TransportARDOP) })
+	a.connectARDOPTool.OnTriggered(func() { a.connectRadio("") })
 	a.connectIonLinkTool = tb.QWidget.AddActionWithText("Connect (IonLink)")
 	a.connectIonLinkTool.OnTriggered(func() { a.connectRadio(config.TransportIonLink) })
 	refresh := tb.QWidget.AddActionWithText("Refresh")
@@ -680,6 +685,9 @@ func (a *App) connectTelnet() {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	dlg := newSessionDialog(a.window.QWidget, cancel)
+	if dlg.monitor != nil {
+		dlg.monitor.root.SetVisible(false)
+	}
 	a.sessionMu.Lock()
 	a.sessionCancel = cancel
 	a.sessionDlg = dlg
@@ -736,15 +744,18 @@ func (a *App) connectRadio(transport string) {
 	}
 
 	picker := a.ensureRadioPicker(transport)
+	a.startIdleTelemetry()
 	a.runRadioConnect(picker)
 }
 
 func (a *App) ensureRadioPicker(transport string) *ardopConnectDialog {
 	if a.connectPicker == nil {
 		a.connectPicker = newARDOPConnectDialog(a.window.QWidget, a.cfg, transport)
-	} else if transport != "" {
+		a.connectPicker.onPopOut = a.showTNCMonitorPopout
+	} else {
 		a.connectPicker.transport.SetCurrentText(transportLabelFor(transport, a.cfg))
 	}
+	a.connectPicker.onPopOut = a.showTNCMonitorPopout
 	return a.connectPicker
 }
 
@@ -758,6 +769,7 @@ func (a *App) runRadioConnect(picker *ardopConnectDialog) {
 		return
 	}
 
+	a.stopIdleTelemetry()
 	ctx, cancel := context.WithCancel(context.Background())
 	dlg := newSessionDialog(a.window.QWidget, cancel)
 	dlg.onClosed = func() {
@@ -834,12 +846,8 @@ func (a *App) runRadioConnect(picker *ardopConnectDialog) {
 
 func (a *App) runARDOPSession(ctx context.Context, cfg config.Config, store *mailstore.Store, controller rig.Controller, target ardopTarget, dlg *sessionDialog, logf func(string)) error {
 	managed := session.ManagedARDOPFromConfig(cfg, logf)
-	if target.Transport == config.TransportGardop {
-		managed.Enabled = true
-	}
-	if target.Transport == config.TransportARDOP {
-		managed.Enabled = false
-	}
+	managed.Enabled = true
+	managed.OnEvent = a.handleTNCEvent
 	if err := managed.Start(ctx); err != nil {
 		return err
 	}
@@ -899,6 +907,8 @@ func (a *App) runIonLinkSession(ctx context.Context, cfg config.Config, store *m
 			})
 		},
 	}
+	stopTCP := session.StartStatusTCP(ctx, cfg.GardopStatusAddr, a.handleTNCEvent, logf)
+	defer stopTCP()
 	defer dialer.Close()
 	a.sessionMu.Lock()
 	a.managedStop = func() { _ = dialer.Close() }
@@ -1014,7 +1024,65 @@ func managedRigFromConfig(cfg config.Config) rig.ManagedConfig {
 	}
 }
 
+func (a *App) handleTNCEvent(ev telemetry.Event) {
+	if a.tncHub != nil {
+		a.tncHub.Handle(ev)
+	}
+	mainthread.Start(func() {
+		if a.connectPicker != nil {
+			a.connectPicker.applyTelemetry(ev)
+		}
+		a.sessionMu.Lock()
+		dlg := a.sessionDlg
+		a.sessionMu.Unlock()
+		if dlg != nil {
+			dlg.applyTelemetry(ev)
+		}
+		if a.tncPopout != nil && a.tncPopout.panel != nil {
+			a.tncPopout.panel.applyEvent(ev)
+		}
+	})
+}
+
+func (a *App) showTNCMonitorPopout() {
+	if a.tncPopout == nil {
+		a.tncPopout = newTNCMonitorWindow(a.window.QWidget)
+		if a.tncHub != nil {
+			snap := a.tncHub.Snapshot()
+			if snap.HasStatus {
+				a.tncPopout.panel.applyStatus(snap.Status)
+			}
+			for _, fr := range snap.Frames {
+				a.tncPopout.panel.applyEvent(telemetry.Event{Type: telemetry.TypeFrame, Frame: &fr})
+			}
+			if snap.HasFFT {
+				a.tncPopout.panel.applyEvent(telemetry.Event{Type: telemetry.TypeFFT, FFT: &snap.FFT})
+			}
+		}
+	}
+	a.tncPopout.show()
+}
+
+func (a *App) startIdleTelemetry() {
+	a.stopIdleTelemetry()
+	addr := strings.TrimSpace(a.cfg.GardopStatusAddr)
+	if addr == "" {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.statusCancel = cancel
+	session.StartStatusTCP(ctx, addr, a.handleTNCEvent, nil)
+}
+
+func (a *App) stopIdleTelemetry() {
+	if a.statusCancel != nil {
+		a.statusCancel()
+		a.statusCancel = nil
+	}
+}
+
 func (a *App) shutdownSession() {
+	a.stopIdleTelemetry()
 	a.sessionMu.Lock()
 	cancel := a.sessionCancel
 	stop := a.managedStop
