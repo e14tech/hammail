@@ -3,30 +3,36 @@ package session
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 
 	"github.com/e14tech/hammail/internal/config"
+	"github.com/e14tech/hammail/internal/telemetry"
 	"github.com/e14tech/hammail/internal/tnc"
 )
 
 // ManagedARDOP starts a local gardop process for an ARDOP session.
 type ManagedARDOP struct {
-	Enabled   bool
-	Path      string
-	Addr      string
-	Call      string
-	Grid      string
-	Audio     string
-	RXDevice  string
-	TXDevice  string
-	Rig       string
-	RigAddr   string
-	TXDelayMs int
-	OnLog     func(string)
+	Enabled    bool
+	Path       string
+	Addr       string
+	Call       string
+	Grid       string
+	Audio      string
+	RXDevice   string
+	TXDevice   string
+	Rig        string
+	RigAddr    string
+	TXDelayMs  int
+	StatusAddr string
+	OnLog      func(string)
+	OnEvent    func(telemetry.Event)
 
-	mu   sync.Mutex
-	proc *tnc.Process
+	mu      sync.Mutex
+	proc    *tnc.Process
+	cancel  context.CancelFunc
+	tcpSeen bool
 }
 
 // Start launches gardop when managed mode is enabled.
@@ -43,43 +49,105 @@ func (m *ManagedARDOP) Start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	path := strings.TrimSpace(m.Path)
-	if path == "" {
-		path = tnc.DefaultGardopPath
+	path, err := resolveGardopPath(m.Path)
+	if err != nil {
+		return err
 	}
 	grid := strings.ToUpper(strings.TrimSpace(m.Grid))
 	if grid == "" {
 		grid = "AA00"
 	}
+
+	statusJSON := tnc.SupportsFlag(path, "--status-json")
+	statusAddr := strings.TrimSpace(m.StatusAddr)
+	passStatusAddr := statusAddr != "" && tnc.SupportsFlag(path, "--status-addr")
+	fftHz := 0.0
+	if (statusJSON || passStatusAddr) && tnc.SupportsFlag(path, "--fft-hz") {
+		fftHz = tnc.DefaultGardopFFTHz
+	}
 	cfg := tnc.GardopConfig{
-		Path:      path,
-		Port:      port,
-		Call:      m.Call,
-		Grid:      grid,
-		RXDevice:  m.RXDevice,
-		TXDevice:  m.TXDevice,
-		Audio:     m.Audio,
-		Rig:       m.Rig,
-		RigAddr:   m.RigAddr,
-		TXDelayMs: m.TXDelayMs,
+		Path:       path,
+		Port:       port,
+		Call:       m.Call,
+		Grid:       grid,
+		RXDevice:   m.RXDevice,
+		TXDevice:   m.TXDevice,
+		Audio:      m.Audio,
+		Rig:        m.Rig,
+		RigAddr:    m.RigAddr,
+		TXDelayMs:  m.TXDelayMs,
+		StatusJSON: statusJSON,
+		StatusAddr: "",
+		FFTHz:      fftHz,
+	}
+	if passStatusAddr {
+		cfg.StatusAddr = statusAddr
 	}
 	if m.OnLog != nil {
 		m.OnLog(fmt.Sprintf("Starting managed gardop %s", path))
+		if !statusJSON {
+			m.OnLog("gardop does not advertise --status-json; continuing without stdout telemetry")
+		}
+		if statusAddr != "" && !passStatusAddr {
+			m.OnLog("gardop does not advertise --status-addr; HamMail will still try the configured telemetry endpoint")
+		}
 	}
-	proc, err := tnc.Start(ctx, tnc.Spec{
+
+	stdoutHandler := m.OnEvent
+	useStdout := stdoutHandler != nil && statusAddr == ""
+	spec := tnc.Spec{
 		Name:      "gardop",
 		Path:      path,
 		Args:      tnc.GardopArgs(cfg),
 		ReadyAddr: tnc.LoopbackReadyAddr(addr, port),
 		OnLog:     m.OnLog,
-	})
+	}
+	if useStdout || stdoutHandler != nil {
+		spec.OnStdoutLine = func(line string) {
+			if stdoutHandler == nil {
+				return
+			}
+			// Prefer the TCP NDJSON endpoint when configured, but still accept
+			// stdout JSON if the TCP reader has not produced events yet.
+			if statusAddr != "" && m.tcpLive() {
+				return
+			}
+			ev, parseErr := telemetry.ParseLine(line)
+			if parseErr != nil || ev == nil {
+				return
+			}
+			stdoutHandler(*ev)
+		}
+	}
+	proc, err := tnc.Start(ctx, spec)
 	if err != nil {
 		return err
 	}
+
+	telCtx, cancel := context.WithCancel(context.Background())
 	m.mu.Lock()
 	m.proc = proc
+	m.cancel = cancel
 	m.mu.Unlock()
+
+	if statusAddr != "" && m.OnEvent != nil {
+		go m.readStatusTCP(telCtx, statusAddr)
+	}
 	return nil
+}
+
+func (m *ManagedARDOP) readStatusTCP(ctx context.Context, addr string) {
+	err := telemetry.DialTCP(ctx, addr, func(ev telemetry.Event) {
+		m.mu.Lock()
+		m.tcpSeen = true
+		m.mu.Unlock()
+		if m.OnEvent != nil {
+			m.OnEvent(ev)
+		}
+	})
+	if err != nil && ctx.Err() == nil && m.OnLog != nil {
+		m.OnLog("TNC telemetry TCP: " + err.Error())
+	}
 }
 
 // Stop shuts down a managed gardop process.
@@ -89,8 +157,14 @@ func (m *ManagedARDOP) Stop() error {
 	}
 	m.mu.Lock()
 	proc := m.proc
+	cancel := m.cancel
 	m.proc = nil
+	m.cancel = nil
+	m.tcpSeen = false
 	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	if proc != nil {
 		return proc.Stop()
 	}
@@ -101,17 +175,53 @@ func (m *ManagedARDOP) Stop() error {
 func ManagedARDOPFromConfig(cfg config.Config, onLog func(string)) *ManagedARDOP {
 	cfg = cfg.Normalize()
 	return &ManagedARDOP{
-		Enabled:   cfg.ManagedGardop(),
-		Path:      cfg.GardopPath,
-		Addr:      cfg.ARDOPAddress,
-		Call:      cfg.Callsign,
-		Grid:      cfg.GridSquare,
-		Audio:     cfg.GardopAudio,
-		RXDevice:  cfg.GardopRXDevice,
-		TXDevice:  cfg.GardopTXDevice,
-		Rig:       cfg.GardopRig,
-		RigAddr:   cfg.GardopRigAddr,
-		TXDelayMs: cfg.GardopTXDelayMs,
-		OnLog:     onLog,
+		Enabled:    true,
+		Path:       cfg.GardopPath,
+		Addr:       cfg.ARDOPAddress,
+		Call:       cfg.Callsign,
+		Grid:       cfg.GridSquare,
+		Audio:      cfg.GardopAudio,
+		RXDevice:   cfg.GardopRXDevice,
+		TXDevice:   cfg.GardopTXDevice,
+		Rig:        cfg.GardopRig,
+		RigAddr:    cfg.GardopRigAddr,
+		TXDelayMs:  cfg.GardopTXDelayMs,
+		StatusAddr: cfg.GardopStatusAddr,
+		OnLog:      onLog,
 	}
+}
+
+func (m *ManagedARDOP) tcpLive() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.tcpSeen
+}
+
+func resolveGardopPath(configured string) (string, error) {
+	exe, _ := os.Executable()
+	path, err := tnc.DiscoverGardop(configured, exe)
+	if err != nil {
+		configured = strings.TrimSpace(configured)
+		if configured == "" {
+			configured = tnc.DefaultGardopPath
+		}
+		return configured, nil
+	}
+	return path, nil
+}
+
+// StartStatusTCP reads NDJSON telemetry from a configured endpoint.
+func StartStatusTCP(ctx context.Context, addr string, onEvent func(telemetry.Event), onLog func(string)) context.CancelFunc {
+	addr = strings.TrimSpace(addr)
+	if addr == "" || onEvent == nil {
+		return func() {}
+	}
+	telCtx, cancel := context.WithCancel(ctx)
+	go func() {
+		err := telemetry.DialTCP(telCtx, addr, onEvent)
+		if err != nil && telCtx.Err() == nil && onLog != nil {
+			onLog("TNC telemetry TCP: " + err.Error())
+		}
+	}()
+	return cancel
 }

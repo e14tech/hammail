@@ -1,12 +1,13 @@
 # HamMail
 
-HamMail is a standalone, cross-platform native desktop Winlink mailbox. Version 0.5.2 keeps the classic three-pane mailbox, Telnet CMS exchange, ARDOP radio sessions, rig control, RMS gateway picker, and HF propagation estimator, and adds IonLink TCP TNC transport plus first-class managed `gardop` support.
+HamMail is a standalone, cross-platform native desktop Winlink mailbox. Version 0.6.0 defaults ARDOP sessions to the companion `gardop` TNC, adds a shared NDJSON telemetry parser, and shows a Winlink-style TNC status and waterfall monitor.
 
 It is a Qt 6 GUI application written in Go. Mailbox, configuration, session, rig, RMS list, propagation, IonLink, and managed-TNC logic live in packages that can be unit-tested without a display server. The Qt UI itself needs Qt 6 development files.
 
 ## Architecture
 
-- **Go** application logic (`internal/config`, `internal/mailstore`, `internal/session`, `internal/rig`, `internal/rmslist`, `internal/prop`, `internal/ionlink`, `internal/tnc`, `internal/version`). Rig control uses Hamlib's `rigctld` TCP protocol and can supervise a local `rigctld` process; it does not use CGO `libhamlib`.
+- **Go** application logic (`internal/config`, `internal/mailstore`, `internal/session`, `internal/rig`, `internal/rmslist`, `internal/prop`, `internal/ionlink`, `internal/tnc`, `internal/telemetry`, `internal/version`). Rig control uses Hamlib's `rigctld` TCP protocol and can supervise a local `rigctld` process; it does not use CGO `libhamlib`.
+- **Companion `gardop` binary** shipped next to `hammail`. HamMail launches that separate executable for managed ARDOP; `gardop` is never compiled into the HamMail binary.
 - **[wl2k-go](https://github.com/la5nta/wl2k-go)** as a library for the Winlink B2F protocol, Telnet transport, ARDOP TNC host protocol, and Pat-compatible mailbox directories (`in`, `out`, `sent`, `archive`)
 - **[miqt](https://github.com/mappu/miqt)** Qt 6 bindings (`github.com/mappu/miqt/qt6`) for the native desktop UI
 
@@ -24,7 +25,7 @@ The default HF path model is a standard-library-only estimator in `internal/prop
 - A C++ toolchain with CGO enabled
 - Qt 6.4 or later development files (`Qt6Core`, `Qt6Gui`, `Qt6Widgets`)
 - `pkg-config`
-- For ARDOP: a running ARDOP TNC such as [`ardopcf`](https://github.com/pflarue/ardop) (Linux) or [`gardop`](https://github.com/e14tech/gardop) (macOS/Linux/FreeBSD), listening on the standard host TCP ports. HamMail can also auto-launch a local `gardop` binary.
+- For ARDOP: the companion [`gardop`](https://github.com/e14tech/gardop) v0.4.0 binary shipped next to `hammail`. An optional Binary Path override can point at another `gardop` build.
 - For IonLink: a running [`ionlink`](https://github.com/e14tech/ionlink) TCP TNC on command port `8300` and data port `8301`, or a local `ionlink` binary that HamMail can auto-launch
 - Optional rig control: Hamlib `rigctld` (HamMail can auto-launch and manage a local daemon), an already-running external `rigctld`, or an XML-RPC server such as `flrig` or `wfview`
 - Optional HF prediction: [`voacapl`](https://github.com/jawatson/voacapl) plus an `itshfbc` data directory
@@ -37,16 +38,26 @@ From the repository root:
 go build -o hammail ./cmd/hammail
 ```
 
-The About dialog, `--version`, Winlink session identification, and HTTP User-Agent strings all use the same version helper. A local `go build` from a checkout reports `0.5.2`. Tagged module builds use `runtime/debug.ReadBuildInfo()`. Release builds can stamp a version with:
+Release bundles build `hammail` and the companion `gardop` binary side by side:
 
 ```bash
-go build -ldflags "-X github.com/e14tech/hammail/internal/version.buildVersion=0.5.2" -o hammail ./cmd/hammail
+make bundle
+# or
+./scripts/bundle-release.sh
+```
+
+`make gardop` clones [`e14tech/gardop`](https://github.com/e14tech/gardop) `v0.4.0` when a sibling checkout is not present, then writes `dist/gardop` next to `dist/hammail`. Keep both files in the same directory so HamMail can find the companion TNC.
+
+The About dialog, `--version`, Winlink session identification, and HTTP User-Agent strings all use the same version helper. A local `go build` from a checkout reports `0.6.0`. Tagged module builds use `runtime/debug.ReadBuildInfo()`. Release builds can stamp a version with:
+
+```bash
+go build -ldflags "-X github.com/e14tech/hammail/internal/version.buildVersion=0.6.0" -o hammail ./cmd/hammail
 ```
 
 Pure-Go packages can be tested without Qt:
 
 ```bash
-go test -race ./internal/config/... ./internal/mailstore/... ./internal/session/... ./internal/rig/... ./internal/rmslist/... ./internal/prop/... ./internal/ionlink/... ./internal/tnc/... ./internal/version/...
+go test -race ./internal/config/... ./internal/mailstore/... ./internal/session/... ./internal/rig/... ./internal/rmslist/... ./internal/prop/... ./internal/ionlink/... ./internal/tnc/... ./internal/telemetry/... ./internal/version/...
 ```
 
 ### Linux
@@ -116,7 +127,7 @@ Cross-building with miqt-docker is also supported by the miqt project. See the [
 1. Start `hammail`.
 2. Open **Settings** and enter your callsign, Winlink password, and Maidenhead grid square.
 3. Compose a message and **Post to Outbox**.
-4. Select **Connect (Telnet)** to exchange mail with the Winlink CMS, **Connect (ARDOP)** to reach an RMS gateway over ARDOP or gardop, or **Connect (IonLink)** to run the same B2F session over IonLink.
+4. Select **Connect (Telnet)** to exchange mail with the Winlink CMS, **Connect (ARDOP)** to reach an RMS gateway over the companion gardop TNC, or **Connect (IonLink)** to run the same B2F session over IonLink.
 
 Unread messages appear in bold with a `●` indicator. Opening a message marks it read and updates the folder count immediately. Use **Mark Unread** / **Mark Read** in the action bar, the Message menu, or the message-list context menu to toggle the flag later.
 
@@ -132,18 +143,18 @@ The default CMS Telnet target is `cms-z.winlink.org:8772`, Winlink's development
 
 ## ARDOP and gardop
 
-HamMail can talk to an already-running ARDOP TNC, or it can auto-launch and later shut down a local `gardop` process.
+ARDOP sessions always launch the companion `gardop` binary. HamMail looks for `gardop` (`gardop.exe` on Windows) in the same directory as the `hammail` executable, then falls back to `gardop` on `PATH`. Settings can override that path if you drop in another `gardop` build. Telnet CMS and IonLink are unchanged.
 
-In **Settings → ARDOP TNC**:
+In **Settings → ARDOP / gardop**:
 
-- **TNC Mode**: `External ARDOP TNC` or `Managed gardop`
-- **TNC Address**: ARDOP control host/port (default `127.0.0.1:8515`; data port is command port + 1)
+- **TNC Address**: local gardop control host/port (default `127.0.0.1:8515`; data port is command port + 1)
 - **ARQ Bandwidth**: `200MAX`, `500MAX`, `1000MAX`, or `2000MAX`
 - **CW ID**: ask the TNC to send a CW ID
 
-In **Settings → gardop**:
+In **Settings → gardop companion TNC**:
 
-- **Binary Path**: `gardop` or an absolute path
+- **Binary Path**: blank/`gardop` for companion discovery, or an absolute path to another `gardop` build
+- **Status JSON Address**: optional TCP NDJSON telemetry endpoint (`--status-addr`)
 - **Audio Backend**: `auto`, `malgo`, `nosound`, or `wav`
 - **RX Device** / **TX Device**: capture and playback device index or name substring
 - **Rig**: `none`, `rigctld`, `flrig`, or `xmlrpc`
@@ -153,12 +164,20 @@ In **Settings → gardop**:
 Managed gardop is started with:
 
 ```bash
-gardop --port 8515 --call N0CALL --grid FN31 --audio auto --rig none --tx-delay-ms 100
+gardop --port 8515 --call N0CALL --grid FN31 --audio auto --rig none --tx-delay-ms 100 --status-json --fft-hz 12
 ```
 
-Optional `--rx-device`, `--tx-device`, and `--rig-addr` are added when those Settings fields are set. HamMail waits until the command port accepts TCP, logs gardop stderr into the Session dialog, and stops the process on disconnect or application exit.
+Optional `--rx-device`, `--tx-device`, `--rig-addr`, and `--status-addr` are added when those Settings fields are set. If a custom `gardop` build does not advertise `--status-json`, `--status-addr`, or `--fft-hz`, HamMail omits the unsupported flags and continues. HamMail waits until the command port accepts TCP, reads NDJSON telemetry from gardop stdout, logs gardop stderr into the Session dialog, and stops the process on disconnect or application exit.
 
-**Connect (ARDOP)** opens the RMS gateway picker. The transport selector can switch among **ARDOP (external TNC)**, **gardop (managed local TNC)**, and **IonLink**:
+The shared telemetry schema is newline-delimited JSON:
+
+- `{"type":"status","state":"DISC|ISS|IRS|FEC|BUSY","ptt":bool,"busy":bool,"mycall":"","remote":"","mode":"","snr_db":0.0,"quality":0,"rx_level":0.0,"tx_bps":0,"rx_bps":0,"ts":unix_ms}`
+- `{"type":"frame","dir":"tx|rx","frame":"...","detail":"...","ts":unix_ms}`
+- `{"type":"fft","min_hz":300,"max_hz":2800,"bins":[...],"ts":unix_ms}`
+
+The Connect window includes a Winlink-style **TNC Monitor** with a live FFT waterfall (300–2800 Hz), PTT/BUSY LEDs, state, callsign, mode, SNR, quality, RX level, TX/RX bps, and a compact frame log. Use **TNC Monitor** to hide the panel or **Pop Out** to keep it visible during the session.
+
+**Connect (ARDOP)** opens the RMS gateway picker. The transport selector can switch between **gardop (ARDOP)** and **IonLink**:
 
 - Searchable table of public ARDOP RMS channels (Callsign, Dial Freq, Band, Mode/BW, Grid, Distance, Bearing, Reliability %, Path Quality)
 - Band filter, sort by Reliability / Distance / Frequency / Callsign, and **Refresh List & Solar**

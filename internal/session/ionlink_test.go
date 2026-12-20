@@ -96,7 +96,6 @@ func TestManagedARDOPFromConfig(t *testing.T) {
 		Callsign:        "n0call",
 		GridSquare:      "em12",
 		ARDOPAddress:    "127.0.0.1:8515",
-		ARDOPMode:       config.ARDOPModeGardop,
 		GardopPath:      "/opt/gardop",
 		GardopAudio:     "nosound",
 		GardopRXDevice:  "USB",

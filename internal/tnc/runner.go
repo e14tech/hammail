@@ -28,6 +28,7 @@ type Spec struct {
 	ReadyTimeout time.Duration
 	StopTimeout  time.Duration
 	OnLog        func(string)
+	OnStdoutLine func(string)
 }
 
 // Process is a running managed TNC.
@@ -58,7 +59,15 @@ func Start(ctx context.Context, spec Spec) (*Process, error) {
 	if err != nil {
 		return nil, fmt.Errorf("start %s: %w", spec.Name, err)
 	}
-	cmd.Stdout = io.Discard
+	var stdout io.ReadCloser
+	if spec.OnStdoutLine != nil {
+		stdout, err = cmd.StdoutPipe()
+		if err != nil {
+			return nil, fmt.Errorf("start %s: %w", spec.Name, err)
+		}
+	} else {
+		cmd.Stdout = io.Discard
+	}
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start %s (%s): %w", spec.Name, spec.Path, err)
 	}
@@ -69,6 +78,9 @@ func Start(ctx context.Context, spec Spec) (*Process, error) {
 		exited: make(chan struct{}),
 	}
 	go p.captureStderr(stderr)
+	if stdout != nil {
+		go p.captureStdout(stdout)
+	}
 	go p.wait()
 
 	p.logf("Started %s pid %d: %s %s", spec.Name, cmd.Process.Pid, spec.Path, strings.Join(spec.Args, " "))
@@ -127,6 +139,7 @@ func (p *Process) waitReady(ctx context.Context) error {
 
 func (p *Process) captureStderr(r io.Reader) {
 	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
 	for sc.Scan() {
 		line := sc.Text()
 		p.mu.Lock()
@@ -136,6 +149,16 @@ func (p *Process) captureStderr(r io.Reader) {
 		}
 		p.mu.Unlock()
 		p.logf("%s: %s", p.spec.Name, line)
+	}
+}
+
+func (p *Process) captureStdout(r io.Reader) {
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	for sc.Scan() {
+		if p.spec.OnStdoutLine != nil {
+			p.spec.OnStdoutLine(sc.Text())
+		}
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	qt "github.com/mappu/miqt/qt6"
 
 	"github.com/e14tech/hammail/internal/session"
+	"github.com/e14tech/hammail/internal/telemetry"
 )
 
 type sessionDialog struct {
@@ -15,6 +16,7 @@ type sessionDialog struct {
 	progress  *qt.QProgressBar
 	log       *qt.QPlainTextEdit
 	abort     *qt.QPushButton
+	monitor   *tncMonitorPanel
 	cancel    context.CancelFunc
 	onClosed  func()
 	finished  bool
@@ -28,7 +30,7 @@ func newSessionDialog(parent *qt.QWidget, cancel context.CancelFunc) *sessionDia
 		cancel: cancel,
 	}
 	d.dialog.SetWindowTitle("Session")
-	d.dialog.Resize(560, 360)
+	d.dialog.Resize(720, 620)
 	d.dialog.SetWindowModality(qt.WindowModal)
 
 	layout := qt.NewQVBoxLayout(d.dialog.QWidget)
@@ -41,6 +43,9 @@ func newSessionDialog(parent *qt.QWidget, cancel context.CancelFunc) *sessionDia
 	d.telemetry = qt.NewQLabel5("", d.dialog.QWidget)
 	d.telemetry.SetWordWrap(true)
 	layout.AddWidget(d.telemetry.QWidget)
+
+	d.monitor = newTNCMonitorPanel(d.dialog.QWidget)
+	layout.AddWidget(d.monitor.root)
 
 	d.progress = qt.NewQProgressBar(d.dialog.QWidget)
 	d.progress.SetRange(0, 0)
@@ -82,6 +87,12 @@ func (d *sessionDialog) notifyClosed() {
 		cb := d.onClosed
 		d.onClosed = nil
 		cb()
+	}
+}
+
+func (d *sessionDialog) applyTelemetry(ev telemetry.Event) {
+	if d != nil && d.monitor != nil {
+		d.monitor.applyEvent(ev)
 	}
 }
 

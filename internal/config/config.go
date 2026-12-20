@@ -55,9 +55,6 @@ const (
 	PropEngineBuiltin = "builtin"
 	PropEngineVOACAP  = "voacapl"
 
-	ARDOPModeExternal = "external"
-	ARDOPModeGardop   = "gardop"
-
 	TransportTelnet  = "telnet"
 	TransportARDOP   = "ardop"
 	TransportGardop  = "gardop"
@@ -93,15 +90,15 @@ type Config struct {
 	ARDOPAddress   string `json:"ardop_address,omitempty"`
 	ARDOPBandwidth string `json:"ardop_bandwidth,omitempty"`
 	ARDOPCWID      bool   `json:"ardop_cwid,omitempty"`
-	ARDOPMode      string `json:"ardop_mode,omitempty"`
 
-	GardopPath      string `json:"gardop_path,omitempty"`
-	GardopAudio     string `json:"gardop_audio,omitempty"`
-	GardopRXDevice  string `json:"gardop_rx_device,omitempty"`
-	GardopTXDevice  string `json:"gardop_tx_device,omitempty"`
-	GardopRig       string `json:"gardop_rig,omitempty"`
-	GardopRigAddr   string `json:"gardop_rig_addr,omitempty"`
-	GardopTXDelayMs int    `json:"gardop_tx_delay_ms,omitempty"`
+	GardopPath       string `json:"gardop_path,omitempty"`
+	GardopAudio      string `json:"gardop_audio,omitempty"`
+	GardopRXDevice   string `json:"gardop_rx_device,omitempty"`
+	GardopTXDevice   string `json:"gardop_tx_device,omitempty"`
+	GardopRig        string `json:"gardop_rig,omitempty"`
+	GardopRigAddr    string `json:"gardop_rig_addr,omitempty"`
+	GardopTXDelayMs  int    `json:"gardop_tx_delay_ms,omitempty"`
+	GardopStatusAddr string `json:"gardop_status_addr,omitempty"`
 
 	IonLinkAddress   string `json:"ionlink_address,omitempty"`
 	IonLinkBandwidth string `json:"ionlink_bandwidth,omitempty"`
@@ -180,7 +177,6 @@ func Default() (Config, error) {
 		MailboxDir:       mbox,
 		ARDOPAddress:     DefaultARDOPAddress,
 		ARDOPBandwidth:   DefaultARDOPBandwidth,
-		ARDOPMode:        ARDOPModeExternal,
 		GardopPath:       DefaultGardopPath,
 		GardopAudio:      DefaultGardopAudio,
 		GardopRig:        DefaultGardopRig,
@@ -265,13 +261,13 @@ func (c Config) Normalize() Config {
 	c.TelnetAddress = strings.TrimSpace(c.TelnetAddress)
 	c.ARDOPAddress = strings.TrimSpace(c.ARDOPAddress)
 	c.ARDOPBandwidth = strings.ToUpper(strings.TrimSpace(c.ARDOPBandwidth))
-	c.ARDOPMode = normalizeARDOPMode(c.ARDOPMode)
 	c.GardopPath = strings.TrimSpace(c.GardopPath)
 	c.GardopAudio = normalizeGardopAudio(c.GardopAudio)
 	c.GardopRXDevice = strings.TrimSpace(c.GardopRXDevice)
 	c.GardopTXDevice = strings.TrimSpace(c.GardopTXDevice)
 	c.GardopRig = normalizeGardopRig(c.GardopRig)
 	c.GardopRigAddr = strings.TrimSpace(c.GardopRigAddr)
+	c.GardopStatusAddr = strings.TrimSpace(c.GardopStatusAddr)
 	c.IonLinkAddress = strings.TrimSpace(c.IonLinkAddress)
 	c.IonLinkBandwidth = normalizeIonLinkBandwidth(c.IonLinkBandwidth)
 	c.IonLinkPath = strings.TrimSpace(c.IonLinkPath)
@@ -295,9 +291,6 @@ func (c Config) Normalize() Config {
 	}
 	if c.ARDOPBandwidth == "" {
 		c.ARDOPBandwidth = DefaultARDOPBandwidth
-	}
-	if c.ARDOPMode == "" {
-		c.ARDOPMode = ARDOPModeExternal
 	}
 	if c.GardopPath == "" {
 		c.GardopPath = DefaultGardopPath
@@ -484,11 +477,6 @@ func (c Config) Validate() error {
 	if c.ARDOPBandwidth != "" && !validARDOPBandwidth(c.ARDOPBandwidth) {
 		return fmt.Errorf("invalid ARDOP bandwidth %q", c.ARDOPBandwidth)
 	}
-	switch c.ARDOPMode {
-	case ARDOPModeExternal, ARDOPModeGardop:
-	default:
-		return fmt.Errorf("invalid ARDOP mode %q", c.ARDOPMode)
-	}
 	if c.IonLinkBandwidth != "" && !validIonLinkBandwidth(c.IonLinkBandwidth) {
 		return fmt.Errorf("invalid IonLink bandwidth %q", c.IonLinkBandwidth)
 	}
@@ -558,17 +546,6 @@ func validIonLinkBandwidth(bw string) bool {
 	return false
 }
 
-func normalizeARDOPMode(mode string) string {
-	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case "", ARDOPModeExternal, "tnc", "ardop":
-		return ARDOPModeExternal
-	case ARDOPModeGardop, "managed", "managed-gardop":
-		return ARDOPModeGardop
-	default:
-		return strings.ToLower(strings.TrimSpace(mode))
-	}
-}
-
 func normalizeGardopAudio(audio string) string {
 	switch strings.ToLower(strings.TrimSpace(audio)) {
 	case "", "auto":
@@ -614,9 +591,10 @@ func (c Config) IonLinkBandwidthHz() int {
 	return 2300
 }
 
-// ManagedGardop reports whether HamMail should auto-launch gardop.
+// ManagedGardop reports whether HamMail should auto-launch the companion gardop TNC.
+// ARDOP sessions always use the bundled drop-in gardop binary.
 func (c Config) ManagedGardop() bool {
-	return c.Normalize().ARDOPMode == ARDOPModeGardop
+	return true
 }
 
 func validCallsign(call string) bool {
