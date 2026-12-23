@@ -1,57 +1,56 @@
 // Package licenses reports HamMail copyright, license, and third-party
-// component data parsed from THIRD_PARTY_LICENSES.
+// component data parsed from the embedded notice files.
 package licenses
 
 import (
-	_ "embed"
 	"fmt"
 	"runtime"
 	"strings"
 	"text/tabwriter"
+
+	"github.com/e14tech/hammail"
 )
 
 // License is the HamMail license identifier.
 const License = "BSD-3-Clause"
 
+// Credit is the project credit shown in the About window.
+const Credit = "Josh Ernzen (KE0CPH) / e14tech"
+
+// Description is the one-line About window summary.
+const Description = "Native Winlink mailbox for Telnet CMS, ARDOP/gardop, and IonLink."
+
 // FullTextsHint is the last line of --version output.
 const FullTextsHint = "Full list and license texts: hammail --licenses, Help > About HamMail, and THIRD_PARTY_LICENSES."
 
-//go:embed THIRD_PARTY_LICENSES
-var thirdPartyText string
-
-//go:embed LICENSE
-var licenseText string
-
-//go:embed gomod.txt
-var goModText string
-
-// Component is one third-party entry from THIRD_PARTY_LICENSES.
+// Component is one license entry shown in About and --licenses.
 type Component struct {
 	Name    string
 	Version string
 	License string
 	Notes   string
 	URL     string
+	Body    string
 }
 
 // Text returns the full THIRD_PARTY_LICENSES document.
 func Text() string {
-	return thirdPartyText
+	return hammail.ThirdPartyLicenses
 }
 
 // LicenseText returns the HamMail LICENSE document.
 func LicenseText() string {
-	return licenseText
+	return hammail.License
 }
 
-// GoMod returns the embedded go.mod used to pick short-list modules.
+// GoMod returns the embedded go.mod used to check compiled modules.
 func GoMod() string {
-	return goModText
+	return hammail.GoMod
 }
 
 // Copyright returns the copyright line from LICENSE.
 func Copyright() string {
-	for _, line := range strings.Split(licenseText, "\n") {
+	for _, line := range strings.Split(hammail.License, "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "Copyright") {
 			return line
@@ -60,10 +59,40 @@ func Copyright() string {
 	return "Copyright (c) 2026, Josh"
 }
 
+// HamMailComponent is HamMail's own license row for the About window.
+func HamMailComponent(ver string) Component {
+	return Component{
+		Name:    "HamMail",
+		Version: ver,
+		License: License,
+		Body:    hammail.License,
+	}
+}
+
 // Components returns every third-party component listed in THIRD_PARTY_LICENSES,
 // with display versions filled in for the running binary.
 func Components() []Component {
-	return displayComponents(parseComponents(thirdPartyText))
+	return displayComponents(parseComponents(hammail.ThirdPartyLicenses))
+}
+
+// AboutComponents returns HamMail plus every THIRD_PARTY_LICENSES component.
+func AboutComponents(ver, qtVersion string) []Component {
+	out := []Component{HamMailComponent(ver)}
+	for _, c := range Components() {
+		if c.Name == "Qt 6" {
+			if qtVersion != "" {
+				c.Version = qtVersion
+			}
+			c.License = "LGPL-3.0"
+			if c.Notes == "" {
+				c.Notes = "Dynamically linked."
+			} else if !strings.Contains(strings.ToLower(c.Notes), "dynamically linked") {
+				c.Notes = "Dynamically linked. " + c.Notes
+			}
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 // ShortComponents returns the short HamMail list: Go, every go.mod module,
@@ -79,7 +108,7 @@ func ShortComponents() []Component {
 	if c, ok := byName["Go"]; ok {
 		out = append(out, c)
 	}
-	for _, req := range goModRequires(goModText) {
+	for _, req := range goModRequires(hammail.GoMod) {
 		c, ok := byName[req.path]
 		if !ok {
 			c = Component{Name: req.path, Version: req.version}
@@ -117,13 +146,13 @@ func FormatLicenses(ver string) string {
 	b.WriteString(formatTable(Components()))
 	b.WriteByte('\n')
 	b.WriteString("--------\n\n")
-	b.WriteString(licenseText)
-	if !strings.HasSuffix(licenseText, "\n") {
+	b.WriteString(hammail.License)
+	if !strings.HasSuffix(hammail.License, "\n") {
 		b.WriteByte('\n')
 	}
 	b.WriteByte('\n')
-	b.WriteString(thirdPartyText)
-	if !strings.HasSuffix(thirdPartyText, "\n") {
+	b.WriteString(hammail.ThirdPartyLicenses)
+	if !strings.HasSuffix(hammail.ThirdPartyLicenses, "\n") {
 		b.WriteByte('\n')
 	}
 	return b.String()
@@ -137,6 +166,29 @@ func BuiltWithSummary() string {
 // FullSummary returns the complete aligned table used by --licenses.
 func FullSummary() string {
 	return formatTable(Components())
+}
+
+// ComponentText returns the selectable license text for one component.
+func ComponentText(c Component) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s\n", c.Name)
+	if c.Version != "" {
+		fmt.Fprintf(&b, "Version: %s\n", c.Version)
+	}
+	if c.License != "" {
+		fmt.Fprintf(&b, "License: %s\n", c.License)
+	}
+	if c.Notes != "" {
+		fmt.Fprintf(&b, "\n%s\n", c.Notes)
+	}
+	if c.Body != "" {
+		b.WriteByte('\n')
+		b.WriteString(c.Body)
+		if !strings.HasSuffix(c.Body, "\n") {
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
 }
 
 func formatTable(comps []Component) string {
@@ -157,9 +209,12 @@ func displayComponents(in []Component) []Component {
 	goVersion := runtime.Version()
 	for i := range out {
 		switch {
-		case out[i].Name == "Go":
+		case out[i].Name == "Go" || strings.HasPrefix(out[i].Name, "Go runtime"):
+			if out[i].Name != "Go" {
+				out[i].Name = "Go"
+			}
 			out[i].Version = goVersion
-		case out[i].Version == "" || out[i].Version == "with Go":
+		case out[i].Version == "" || out[i].Version == "with Go" || out[i].Version == "runtime":
 			out[i].Version = "with Go"
 		}
 	}
@@ -167,33 +222,57 @@ func displayComponents(in []Component) []Component {
 }
 
 func parseComponents(text string) []Component {
+	lines := strings.Split(text, "\n")
 	var out []Component
 	var cur Component
+	var body []string
+	inBody := false
 	flush := func() {
 		if cur.Name == "" {
 			return
 		}
+		cur.Body = strings.TrimSpace(strings.Join(body, "\n"))
 		out = append(out, cur)
 		cur = Component{}
+		body = nil
+		inBody = false
 	}
-	for _, line := range strings.Split(text, "\n") {
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		if i+2 < len(lines) && isBar(lines[i]) && isBar(lines[i+2]) {
+			flush()
+			continue
+		}
 		switch {
 		case strings.HasPrefix(line, "Name:"):
-			flush()
 			cur.Name = strings.TrimSpace(strings.TrimPrefix(line, "Name:"))
 		case strings.HasPrefix(line, "Version:"):
 			cur.Version = strings.TrimSpace(strings.TrimPrefix(line, "Version:"))
 		case strings.HasPrefix(line, "License:"):
 			cur.License = strings.TrimSpace(strings.TrimPrefix(line, "License:"))
-		case strings.HasPrefix(line, "Notes:"):
-			cur.Notes = strings.TrimSpace(strings.TrimPrefix(line, "Notes:"))
-			flush()
 		case strings.HasPrefix(line, "URL:"):
 			cur.URL = strings.TrimSpace(strings.TrimPrefix(line, "URL:"))
+		case strings.HasPrefix(line, "Notes:"):
+			cur.Notes = strings.TrimSpace(strings.TrimPrefix(line, "Notes:"))
+			inBody = true
+		case inBody:
+			body = append(body, line)
 		}
 	}
 	flush()
 	return out
+}
+
+func isBar(line string) bool {
+	if len(line) < 8 {
+		return false
+	}
+	for _, r := range line {
+		if r != '-' && r != '=' {
+			return false
+		}
+	}
+	return true
 }
 
 type moduleReq struct {

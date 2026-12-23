@@ -10,46 +10,69 @@ import (
 func showAbout(parent *qt.QWidget) {
 	dlg := qt.NewQDialog(parent)
 	dlg.SetWindowTitle("About HamMail")
-	dlg.Resize(1040, 580)
+	dlg.Resize(1120, 740)
+	dlg.SetSizeGripEnabled(true)
 
 	layout := qt.NewQVBoxLayout(dlg.QWidget)
 	dlg.SetLayout(layout.QLayout)
 
 	title := qt.NewQLabel3("HamMail " + version.String())
-	title.SetTextInteractionFlags(qt.TextSelectableByMouse)
+	title.SetTextInteractionFlags(qt.TextSelectableByMouse | qt.TextSelectableByKeyboard)
 	layout.AddWidget(title.QWidget)
 
-	copyLine := qt.NewQLabel3(licenses.Copyright())
-	copyLine.SetTextInteractionFlags(qt.TextSelectableByMouse)
-	layout.AddWidget(copyLine.QWidget)
+	credit := qt.NewQLabel3(licenses.Credit)
+	credit.SetTextInteractionFlags(qt.TextSelectableByMouse | qt.TextSelectableByKeyboard)
+	layout.AddWidget(credit.QWidget)
 
-	licenseLine := qt.NewQLabel3("License: " + licenses.License)
-	licenseLine.SetTextInteractionFlags(qt.TextSelectableByMouse)
+	desc := qt.NewQLabel3(licenses.Description)
+	desc.SetWordWrap(true)
+	desc.SetTextInteractionFlags(qt.TextSelectableByMouse | qt.TextSelectableByKeyboard)
+	layout.AddWidget(desc.QWidget)
+
+	licenseLine := qt.NewQLabel3("HamMail is BSD-3-Clause.")
+	licenseLine.SetTextInteractionFlags(qt.TextSelectableByMouse | qt.TextSelectableByKeyboard)
 	layout.AddWidget(licenseLine.QWidget)
 
+	qtVersion := ""
+	if v := qt.QLibraryInfo_Version(); v != nil {
+		qtVersion = v.ToString()
+	}
+
 	tabs := qt.NewQTabWidget(dlg.QWidget)
-	tabs.AddTab(aboutTab(dlg.QWidget, licenses.ShortComponents(), licenses.FormatLicenses(version.String())), "HamMail")
-	tabs.AddTab(aboutTab(dlg.QWidget, licenses.GardopShortComponents(), licenses.GardopFullText()), "gardop")
-	tabs.AddTab(aboutTab(dlg.QWidget, licenses.IonLinkShortComponents(), licenses.IonLinkFullText()), "IonLink")
+	tabs.AddTab(aboutTab(licenses.AboutComponents(version.String(), qtVersion), ""), "HamMail")
+	tabs.AddTab(aboutTab(licenses.GardopAboutComponents(), "gardop is shipped in the HamMail bundle."), "gardop")
+	tabs.AddTab(aboutTab(licenses.IonLinkAboutComponents(), "IonLink is installed separately and is not shipped in the HamMail bundle."), "IonLink")
 	layout.AddWidget(tabs.QWidget)
 
-	buttons := qt.NewQDialogButtonBox7(qt.QDialogButtonBox__Close, dlg.QWidget)
-	layout.AddWidget(buttons.QWidget)
-	buttons.OnRejected(func() { dlg.Reject() })
-	buttons.OnAccepted(func() { dlg.Accept() })
+	btnRow := qt.NewQHBoxLayout2()
+	aboutQt := qt.NewQPushButton3("About Qt")
+	aboutQt.OnClicked(func() { qt.QMessageBox_AboutQt(dlg.QWidget) })
+	btnRow.AddWidget(aboutQt.QWidget)
+	btnRow.AddStretch()
+	closeBtn := qt.NewQPushButton3("Close")
+	closeBtn.SetDefault(true)
+	closeBtn.OnClicked(func() { dlg.Accept() })
+	btnRow.AddWidget(closeBtn.QWidget)
+	layout.AddLayout(btnRow.QLayout)
 
 	dlg.Exec()
 }
 
-func aboutTab(parent *qt.QWidget, comps []licenses.Component, fullText string) *qt.QWidget {
-	page := qt.NewQWidget(parent)
+func aboutTab(comps []licenses.Component, note string) *qt.QWidget {
+	page := qt.NewQWidget2()
 	layout := qt.NewQVBoxLayout(page)
 	page.SetLayout(layout.QLayout)
 
-	built := qt.NewQLabel3("Built with:")
-	layout.AddWidget(built.QWidget)
+	if note != "" {
+		label := qt.NewQLabel3(note)
+		label.SetWordWrap(true)
+		label.SetSizePolicy2(qt.QSizePolicy__Preferred, qt.QSizePolicy__Maximum)
+		label.SetTextInteractionFlags(qt.TextSelectableByMouse | qt.TextSelectableByKeyboard)
+		layout.AddWidget(label.QWidget)
+	}
 
-	table := qt.NewQTableWidget(page)
+	split := qt.NewQSplitter3(qt.Horizontal)
+	table := qt.NewQTableWidget(split.QWidget)
 	table.SetColumnCount(3)
 	table.SetHorizontalHeaderLabels([]string{"Component", "Version", "License"})
 	table.SetRowCount(len(comps))
@@ -60,42 +83,45 @@ func aboutTab(parent *qt.QWidget, comps []licenses.Component, fullText string) *
 	table.HorizontalHeader().SetSectionResizeMode2(0, qt.QHeaderView__ResizeToContents)
 	table.HorizontalHeader().SetSectionResizeMode2(1, qt.QHeaderView__ResizeToContents)
 	table.HorizontalHeader().SetStretchLastSection(true)
+	table.SetTabKeyNavigation(true)
+	table.SetTextElideMode(qt.ElideNone)
+	table.SetWordWrap(false)
+	table.SetMinimumWidth(560)
 	for i, c := range comps {
 		table.SetItem(i, 0, qt.NewQTableWidgetItem2(c.Name))
 		table.SetItem(i, 1, qt.NewQTableWidgetItem2(c.Version))
 		table.SetItem(i, 2, qt.NewQTableWidgetItem2(c.License))
 	}
 	table.ResizeColumnsToContents()
-	if table.ColumnWidth(1) < 280 {
-		table.SetColumnWidth(1, 280)
+	if table.ColumnWidth(1) < 220 {
+		table.SetColumnWidth(1, 220)
 	}
-	layout.AddWidget(table.QWidget)
 
-	fullBtn := qt.NewQPushButton3("Full list and license texts")
-	fullBtn.OnClicked(func() { showFullLicenses(parent, fullText) })
-	layout.AddWidget(fullBtn.QWidget)
-	return page
-}
-
-func showFullLicenses(parent *qt.QWidget, text string) {
-	dlg := qt.NewQDialog(parent)
-	dlg.SetWindowTitle("Full list and license texts")
-	dlg.Resize(980, 680)
-
-	layout := qt.NewQVBoxLayout(dlg.QWidget)
-	dlg.SetLayout(layout.QLayout)
-
-	view := qt.NewQTextEdit(dlg.QWidget)
+	view := qt.NewQTextEdit(split.QWidget)
 	view.SetReadOnly(true)
 	view.SetFontFamily("monospace")
-	view.SetLineWrapMode(qt.QTextEdit__NoWrap)
-	view.SetPlainText(text)
-	layout.AddWidget(view.QWidget)
+	view.SetLineWrapMode(qt.QTextEdit__WidgetWidth)
+	view.SetTextInteractionFlags(qt.TextSelectableByMouse | qt.TextSelectableByKeyboard)
 
-	buttons := qt.NewQDialogButtonBox7(qt.QDialogButtonBox__Close, dlg.QWidget)
-	layout.AddWidget(buttons.QWidget)
-	buttons.OnRejected(func() { dlg.Reject() })
-	buttons.OnAccepted(func() { dlg.Accept() })
+	show := func(row int) {
+		if row < 0 || row >= len(comps) {
+			view.SetPlainText("")
+			return
+		}
+		view.SetPlainText(licenses.ComponentText(comps[row]))
+	}
+	table.OnCurrentCellChanged(func(row, _, _, _ int) { show(row) })
+	if len(comps) > 0 {
+		table.SelectRow(0)
+		show(0)
+	}
 
-	dlg.Exec()
+	split.AddWidget(table.QWidget)
+	split.AddWidget(view.QWidget)
+	split.SetStretchFactor(0, 3)
+	split.SetStretchFactor(1, 2)
+	split.SetSizes([]int{640, 440})
+	layout.AddWidget(split.QWidget)
+	table.SetFocus()
+	return page
 }

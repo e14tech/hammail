@@ -49,8 +49,13 @@ if [[ ! -f "$GARDOP_SRC/THIRD_PARTY_LICENSES" ]]; then
   exit 1
 fi
 
+if ! cmp -s "$GARDOP_SRC/LICENSE" "$ROOT/LICENSE.gardop"; then
+  echo "gardop LICENSE in ${GARDOP_SRC} does not match LICENSE.gardop" >&2
+  exit 1
+fi
+
 cp "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_LICENSES" "$DIST/"
-cp "$GARDOP_SRC/LICENSE" "$DIST/LICENSE.gardop"
+cp "$ROOT/LICENSE.gardop" "$DIST/LICENSE.gardop"
 cp "$GARDOP_SRC/THIRD_PARTY_LICENSES" "$DIST/THIRD_PARTY_LICENSES.gardop"
 
 ARCHIVE="$ROOT/hammail-${VERSION}-companion.tar.gz"

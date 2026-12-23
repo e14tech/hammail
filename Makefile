@@ -47,8 +47,9 @@ gardop:
 
 bundle: hammail gardop
 	@$(resolve_gardop_src); \
+	cmp -s "$$src/LICENSE" LICENSE.gardop; \
 	cp LICENSE THIRD_PARTY_LICENSES $(DIST)/; \
-	cp "$$src/LICENSE" $(DIST)/LICENSE.gardop; \
+	cp LICENSE.gardop $(DIST)/LICENSE.gardop; \
 	cp "$$src/THIRD_PARTY_LICENSES" $(DIST)/THIRD_PARTY_LICENSES.gardop; \
 	tar -C $(DIST) -czf hammail-$(VERSION)-companion.tar.gz $(HAMMAIL_BIN) $(GARDOP_BIN) LICENSE THIRD_PARTY_LICENSES LICENSE.gardop THIRD_PARTY_LICENSES.gardop
 	@echo "wrote hammail-$(VERSION)-companion.tar.gz with companion $(GARDOP_BIN)"
