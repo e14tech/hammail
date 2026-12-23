@@ -33,15 +33,12 @@ type settingsDialog struct {
 
 	saved config.Config
 
-	gardopRX       *qt.QComboBox
-	gardopTX       *qt.QComboBox
-	gardopCapture  []audio.Device
-	gardopPlayback []audio.Device
-	ionRX          *qt.QComboBox
-	ionTX          *qt.QComboBox
-	ionCapture     []audio.Device
-	ionPlayback    []audio.Device
-	audioNote      *qt.QLabel
+	audioRX       *qt.QComboBox
+	audioTX       *qt.QComboBox
+	audioCapture  []audio.Device
+	audioPlayback []audio.Device
+	audioNote     *qt.QLabel
+	audioDirty    bool
 
 	rigMode      *qt.QComboBox
 	rigAddr      *qt.QLineEdit
@@ -121,41 +118,39 @@ func newSettingsDialog(parent *qt.QWidget, cfg config.Config, onInitialize func(
 	audioBox := qt.NewQGroupBox3("Radio Audio")
 	audioForm := qt.NewQFormLayout2()
 	audioBox.QWidget.SetLayout(audioForm.QLayout)
-	d.gardopRX = newAudioCombo()
-	d.gardopTX = newAudioCombo()
-	d.ionRX = newAudioCombo()
-	d.ionTX = newAudioCombo()
-	gardopRefreshIn := qt.NewQPushButton3("Refresh")
-	gardopRefreshOut := qt.NewQPushButton3("Refresh")
-	ionRefreshIn := qt.NewQPushButton3("Refresh")
-	ionRefreshOut := qt.NewQPushButton3("Refresh")
-	audioForm.AddRow3("gardop Audio Input", audioDeviceRow(d.gardopRX, gardopRefreshIn))
-	audioForm.AddRow3("gardop Audio Output", audioDeviceRow(d.gardopTX, gardopRefreshOut))
-	audioForm.AddRow3("IonLink Audio Input", audioDeviceRow(d.ionRX, ionRefreshIn))
-	audioForm.AddRow3("IonLink Audio Output", audioDeviceRow(d.ionTX, ionRefreshOut))
+	d.audioRX = newAudioCombo()
+	d.audioTX = newAudioCombo()
+	refreshIn := qt.NewQPushButton3("Refresh")
+	refreshOut := qt.NewQPushButton3("Refresh")
+	audioForm.AddRow3("Audio Input", audioDeviceRow(d.audioRX, refreshIn))
+	audioForm.AddRow3("Audio Output", audioDeviceRow(d.audioTX, refreshOut))
 	d.audioNote = qt.NewQLabel3("")
 	d.audioNote.SetWordWrap(true)
 	audioForm.AddRowWithWidget(d.audioNote.QWidget)
 	innerLayout.AddWidget(audioBox.QWidget)
-	d.reloadGardopAudio(cfg.GardopRXDevice, cfg.GardopTXDevice)
-	d.reloadIonLinkAudio(cfg.IonLinkInDev, cfg.IonLinkOutDev)
+	rx, tx := cfg.GardopRXDevice, cfg.GardopTXDevice
+	if rx == "" {
+		rx = cfg.IonLinkInDev
+	}
+	if tx == "" {
+		tx = cfg.IonLinkOutDev
+	}
+	d.reloadRadioAudio(rx, tx)
 	d.updateAudioNote()
-	reloadGardop := func() {
-		d.reloadGardopAudio(comboText(d.gardopRX), comboText(d.gardopTX))
+	reload := func() {
+		d.reloadRadioAudio(comboText(d.audioRX), comboText(d.audioTX))
 		d.updateAudioNote()
 	}
-	reloadIonLink := func() {
-		d.reloadIonLinkAudio(comboText(d.ionRX), comboText(d.ionTX))
+	refreshIn.OnClicked(reload)
+	refreshOut.OnClicked(reload)
+	d.audioRX.OnCurrentTextChanged(func(string) {
+		d.audioDirty = true
 		d.updateAudioNote()
-	}
-	gardopRefreshIn.OnClicked(reloadGardop)
-	gardopRefreshOut.OnClicked(reloadGardop)
-	ionRefreshIn.OnClicked(reloadIonLink)
-	ionRefreshOut.OnClicked(reloadIonLink)
-	d.gardopRX.OnCurrentTextChanged(func(string) { d.updateAudioNote() })
-	d.gardopTX.OnCurrentTextChanged(func(string) { d.updateAudioNote() })
-	d.ionRX.OnCurrentTextChanged(func(string) { d.updateAudioNote() })
-	d.ionTX.OnCurrentTextChanged(func(string) { d.updateAudioNote() })
+	})
+	d.audioTX.OnCurrentTextChanged(func(string) {
+		d.audioDirty = true
+		d.updateAudioNote()
+	})
 
 	d.buildRigControls(innerLayout, cfg)
 
@@ -438,10 +433,10 @@ func (d *settingsDialog) config() config.Config {
 		GridSquare:     d.grid.Text(),
 		MailboxDir:     d.mailbox.Text(),
 		TelnetAddress:  d.telnet.Text(),
-		GardopRXDevice: audio.ConfigValue(comboText(d.gardopRX), d.gardopCapture),
-		GardopTXDevice: audio.ConfigValue(comboText(d.gardopTX), d.gardopPlayback),
-		IonLinkInDev:   audio.ConfigValue(comboText(d.ionRX), d.ionCapture),
-		IonLinkOutDev:  audio.ConfigValue(comboText(d.ionTX), d.ionPlayback),
+		GardopRXDevice: audio.ConfigValue(comboText(d.audioRX), d.audioCapture),
+		GardopTXDevice: audio.ConfigValue(comboText(d.audioTX), d.audioPlayback),
+		IonLinkInDev:   audio.ConfigValue(comboText(d.audioRX), d.audioCapture),
+		IonLinkOutDev:  audio.ConfigValue(comboText(d.audioTX), d.audioPlayback),
 		RigMode:        mode,
 		RigAddress:     addr,
 		RigPTT:         d.rigPTT.IsChecked(),
@@ -455,7 +450,16 @@ func (d *settingsDialog) config() config.Config {
 		RigctldArgs:    d.rigctldArgs.Text(),
 		PropEngine:     propEngineFromLabel(d.propEngine.CurrentText()),
 	}
-	return config.ApplySettingsWindow(d.saved, window)
+	next := config.ApplySettingsWindow(d.saved, window)
+	if d.saved.RadioAudioSplit() && !d.audioDirty {
+		next.GardopRXDevice = d.saved.GardopRXDevice
+		next.GardopTXDevice = d.saved.GardopTXDevice
+		next.IonLinkInDev = d.saved.IonLinkInDev
+		next.IonLinkOutDev = d.saved.IonLinkOutDev
+	} else {
+		next = next.SetSharedRadioAudio(window.GardopRXDevice, window.GardopTXDevice)
+	}
+	return next
 }
 
 func newAudioCombo() *qt.QComboBox {
@@ -482,47 +486,56 @@ func (d *settingsDialog) updateAudioNote() {
 	if d.audioNote == nil {
 		return
 	}
-	next := config.Config{
-		GardopRXDevice: audio.ConfigValue(comboText(d.gardopRX), d.gardopCapture),
-		GardopTXDevice: audio.ConfigValue(comboText(d.gardopTX), d.gardopPlayback),
-		IonLinkInDev:   audio.ConfigValue(comboText(d.ionRX), d.ionCapture),
-		IonLinkOutDev:  audio.ConfigValue(comboText(d.ionTX), d.ionPlayback),
-	}
-	if next.RadioAudioSplit() {
-		d.audioNote.SetText("Saved gardop and IonLink devices differ. HamMail keeps both until you choose matching devices here.")
+	if d.saved.RadioAudioSplit() && !d.audioDirty {
+		d.audioNote.SetText(fmt.Sprintf(
+			"Saved devices differ: gardop input %q output %q; IonLink input %q output %q. Both stay in use until you pick one pair here.",
+			d.saved.GardopRXDevice, d.saved.GardopTXDevice, d.saved.IonLinkInDev, d.saved.IonLinkOutDev,
+		))
 		return
 	}
-	d.audioNote.SetText("gardop and IonLink each keep their own device list because a shared name is not unique when two sound cards report the same name.")
+	d.audioNote.SetText("This input and output are used by both gardop and IonLink.")
 }
 
-func (d *settingsDialog) reloadGardopAudio(rx, tx string) {
-	path := strings.TrimSpace(d.saved.GardopPath)
-	if path == "" {
-		path = config.DefaultGardopPath
+func (d *settingsDialog) reloadRadioAudio(rx, tx string) {
+	gardopPath := strings.TrimSpace(d.saved.GardopPath)
+	if gardopPath == "" {
+		gardopPath = config.DefaultGardopPath
 	}
-	if resolved, err := tnc.DiscoverGardop(path, ""); err == nil && resolved != "" {
-		path = resolved
+	if resolved, err := tnc.DiscoverGardop(gardopPath, ""); err == nil && resolved != "" {
+		gardopPath = resolved
 	}
-	cat := audio.List(audio.ListOptions{Modem: audio.ModemGardop, Binary: path})
-	d.gardopCapture = cat.Capture
-	d.gardopPlayback = cat.Playback
-	fillAudioCombo(d.gardopRX, cat.Capture, rx)
-	fillAudioCombo(d.gardopTX, cat.Playback, tx)
+	ionPath := strings.TrimSpace(d.saved.IonLinkPath)
+	if ionPath == "" {
+		ionPath = config.DefaultIonLinkPath
+	}
+	if resolved, err := tnc.DiscoverIonLink(ionPath, ""); err == nil && resolved != "" {
+		ionPath = resolved
+	}
+	gardop := audio.List(audio.ListOptions{Modem: audio.ModemGardop, Binary: gardopPath})
+	ion := audio.List(audio.ListOptions{Modem: audio.ModemIonLink, Binary: ionPath})
+	d.audioCapture = mergeAudioDevices(gardop.Capture, ion.Capture)
+	d.audioPlayback = mergeAudioDevices(gardop.Playback, ion.Playback)
+	fillAudioCombo(d.audioRX, d.audioCapture, rx)
+	fillAudioCombo(d.audioTX, d.audioPlayback, tx)
 }
 
-func (d *settingsDialog) reloadIonLinkAudio(rx, tx string) {
-	path := strings.TrimSpace(d.saved.IonLinkPath)
-	if path == "" {
-		path = config.DefaultIonLinkPath
+func mergeAudioDevices(a, b []audio.Device) []audio.Device {
+	seen := map[string]struct{}{}
+	var out []audio.Device
+	for _, list := range [][]audio.Device{a, b} {
+		for _, dev := range list {
+			key := strings.ToLower(strings.TrimSpace(dev.Name))
+			if key == "" {
+				continue
+			}
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			out = append(out, dev)
+		}
 	}
-	if resolved, err := tnc.DiscoverIonLink(path, ""); err == nil && resolved != "" {
-		path = resolved
-	}
-	cat := audio.List(audio.ListOptions{Modem: audio.ModemIonLink, Binary: path})
-	d.ionCapture = cat.Capture
-	d.ionPlayback = cat.Playback
-	fillAudioCombo(d.ionRX, cat.Capture, rx)
-	fillAudioCombo(d.ionTX, cat.Playback, tx)
+	return out
 }
 
 func fillAudioCombo(box *qt.QComboBox, devices []audio.Device, saved string) {

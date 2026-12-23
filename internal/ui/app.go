@@ -57,6 +57,7 @@ type App struct {
 
 	sessionMu     sync.Mutex
 	sessionCancel context.CancelFunc
+	sessionDone   chan struct{}
 	sessionDlg    *sessionDialog
 	managedStop   func()
 	connectPicker *ardopConnectDialog
@@ -772,8 +773,10 @@ func (a *App) runRadioConnect(picker *ardopConnectDialog) {
 			a.runRadioConnect(picker)
 		}
 	}
+	done := make(chan struct{})
 	a.sessionMu.Lock()
 	a.sessionCancel = cancel
+	a.sessionDone = done
 	a.sessionDlg = dlg
 	a.sessionMu.Unlock()
 	a.setConnectEnabled(false)
@@ -782,6 +785,7 @@ func (a *App) runRadioConnect(picker *ardopConnectDialog) {
 	cfg := a.cfg
 	store := a.store
 	go func() {
+		defer close(done)
 		var controller rig.Controller = rig.Noop{}
 		if cfg.RigEnabled() {
 			if cfg.ManagedHamlib() {
@@ -866,13 +870,20 @@ func (a *App) saveConnectBandwidth(target ardopTarget) error {
 }
 
 func (a *App) runARDOPSession(ctx context.Context, cfg config.Config, store *mailstore.Store, controller rig.Controller, target ardopTarget, dlg *sessionDialog, logf func(string)) error {
+	willLaunch := session.WillLaunchGardop(cfg)
+	plan := session.PlanRadioKeying(cfg, config.TransportARDOP, willLaunch, false)
 	managed := session.ManagedARDOPFromConfig(cfg, logf)
 	managed.Enabled = true
+	managed.Rig = plan.GardopRig
+	managed.RigAddr = plan.GardopAddr
 	managed.OnEvent = a.handleTNCEvent
 	if err := managed.Start(ctx); err != nil {
 		return err
 	}
-	defer managed.Stop()
+	if managed.Launched() != willLaunch {
+		plan = session.PlanRadioKeying(cfg, config.TransportARDOP, managed.Launched(), false)
+	}
+	logf(plan.Summary)
 
 	dialer := &session.ARDOPDialer{
 		Addr:       cfg.ARDOPAddress,
@@ -882,14 +893,15 @@ func (a *App) runARDOPSession(ctx context.Context, cfg config.Config, store *mai
 		CWID:       cfg.ARDOPCWID,
 		Rig:        controller,
 		DialHz:     int64(target.DialKHz*1000 + 0.5),
-		PTTViaRig:  cfg.RigPTT && cfg.RigEnabled(),
+		PTTViaRig:  plan.HamMailKeys,
+		FaultUnkey: managed.Launched() && plan.ModemKeys && cfg.RigEnabled(),
 		OnLog:      logf,
 	}
-	defer dialer.Close()
 	a.sessionMu.Lock()
-	// Window-close cancels the session first, then closes the TNC. gardop is
-	// stopped afterwards by the deferred managed.Stop.
-	a.managedStop = func() { _ = dialer.Close() }
+	a.managedStop = func() {
+		dialer.BeginClose()
+		_ = dialer.Close()
+	}
 	a.sessionMu.Unlock()
 
 	_, err := session.Run(ctx, session.ARDOPConnectOptions(cfg, store, dialer, target.Callsign, func(ev session.Event) {
@@ -897,22 +909,47 @@ func (a *App) runARDOPSession(ctx context.Context, cfg config.Config, store *mai
 			dlg.apply(ev)
 		})
 	}))
+	dialer.BeginClose()
+	_ = dialer.Close()
+	_ = managed.Stop()
+	if cfg.RigPTT && cfg.RigEnabled() {
+		if unkeyErr := dialer.FinalUnkey(); unkeyErr != nil {
+			logf(session.StuckTransmitWarning())
+			mainthread.Start(func() {
+				dlg.warnStuckTransmit()
+			})
+			if err == nil {
+				err = unkeyErr
+			}
+		}
+	}
 	return err
 }
 
 func (a *App) runIonLinkSession(ctx context.Context, cfg config.Config, store *mailstore.Store, controller rig.Controller, target ardopTarget, dlg *sessionDialog, logf func(string)) error {
+	supportsRigctld := false
+	if path, err := session.ResolveIonLinkBinary(cfg.IonLinkPath); err == nil {
+		supportsRigctld = session.IonLinkSupportsRigctld(path)
+	}
+	willLaunch := session.LoopbackAddr(cfg.IonLinkAddress) && !session.AddrListening(cfg.IonLinkAddress)
+	plan := session.PlanRadioKeying(cfg, config.TransportIonLink, willLaunch, supportsRigctld)
+	logf(plan.Summary)
+
 	dialer := &session.IonLinkDialer{
-		Addr:       cfg.IonLinkAddress,
-		MyCall:     cfg.Callsign,
-		Bandwidth:  target.Bandwidth,
-		Managed:    cfg.IonLinkManaged,
-		BinaryPath: cfg.IonLinkPath,
-		InDev:      cfg.IonLinkInDev,
-		OutDev:     cfg.IonLinkOutDev,
-		Flags:      cfg.IonLinkFlags,
-		Rig:        controller,
-		DialHz:     int64(target.DialKHz*1000 + 0.5),
-		OnLog:      logf,
+		Addr:        cfg.IonLinkAddress,
+		MyCall:      cfg.Callsign,
+		Bandwidth:   target.Bandwidth,
+		Managed:     true,
+		BinaryPath:  cfg.IonLinkPath,
+		InDev:       cfg.IonLinkInDev,
+		OutDev:      cfg.IonLinkOutDev,
+		Flags:       cfg.IonLinkFlags,
+		Rig:         controller,
+		DialHz:      int64(target.DialKHz*1000 + 0.5),
+		PTTMode:     plan.IonPTTMode,
+		XMLRPCURL:   plan.IonXMLRPC,
+		RigctldAddr: plan.IonRigctld,
+		OnLog:       logf,
 		OnTelemetry: func(tel ionlink.Telemetry) {
 			text := session.FormatTelemetry(tel)
 			mainthread.Start(func() {
@@ -932,6 +969,19 @@ func (a *App) runIonLinkSession(ctx context.Context, cfg config.Config, store *m
 			dlg.apply(ev)
 		})
 	}))
+	_ = dialer.Close()
+	if cfg.RigPTT && cfg.RigEnabled() && controller != nil {
+		gate := session.NewFinalUnkeyGate(controller, logf)
+		if unkeyErr := gate.FinalUnkey(); unkeyErr != nil {
+			logf(session.StuckTransmitWarning())
+			mainthread.Start(func() {
+				dlg.warnStuckTransmit()
+			})
+			if err == nil {
+				err = unkeyErr
+			}
+		}
+	}
 	return err
 }
 
@@ -1089,12 +1139,19 @@ func (a *App) shutdownSession() {
 	a.sessionMu.Lock()
 	cancel := a.sessionCancel
 	stop := a.managedStop
+	done := a.sessionDone
 	a.sessionMu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
 	if stop != nil {
 		stop()
+	}
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(4 * time.Second):
+		}
 	}
 }
 

@@ -33,6 +33,9 @@ type IonLinkDialer struct {
 	Flags       string
 	Rig         rig.Controller
 	DialHz      int64
+	PTTMode     string
+	XMLRPCURL   string
+	RigctldAddr string
 	OnLog       func(string)
 	OnTelemetry func(ionlink.Telemetry)
 
@@ -121,19 +124,38 @@ func (d *IonLinkDialer) Close() error {
 }
 
 func (d *IonLinkDialer) startManaged(ctx context.Context, addr, mycall string) error {
-	if !d.Managed {
+	if !LoopbackAddr(addr) {
+		d.logf("IonLink address is not local; HamMail will connect to the TNC already configured there")
+		d.Managed = false
+		return nil
+	}
+	ready := tnc.LoopbackReadyAddr(addr, ionlink.DefaultCmdPort)
+	if AddrListening(ready) {
+		d.logf("Using the IonLink TNC already listening on %s; its keying was set elsewhere", addr)
+		d.Managed = false
 		return nil
 	}
 	port, err := tnc.PortFromAddr(addr, ionlink.DefaultCmdPort)
 	if err != nil {
 		return err
 	}
-	path, err := resolveIonLinkPath(d.BinaryPath)
+	path, err := resolveIonLinkPath(d.BinaryPath, d.OnLog)
 	if err != nil {
 		return err
 	}
 	inDev, outDev := resolveIonLinkAudio(path, d.InDev, d.OutDev)
-	ready := tnc.LoopbackReadyAddr(addr, port)
+	flags := d.Flags
+	if savedIonLinkPTTMode(flags) == "" {
+		if d.PTTMode != "" {
+			flags = strings.TrimSpace(flags + " --ptt-mode " + d.PTTMode)
+		}
+		if d.XMLRPCURL != "" && !strings.Contains(flags, "--xmlrpc-url") {
+			flags = strings.TrimSpace(flags + " --xmlrpc-url " + d.XMLRPCURL)
+		}
+		if d.RigctldAddr != "" && !strings.Contains(flags, "--rigctld-addr") {
+			flags = strings.TrimSpace(flags + " --rigctld-addr " + d.RigctldAddr)
+		}
+	}
 	d.logf("Starting managed IonLink TNC %s", path)
 	proc, err := tnc.Start(ctx, tnc.Spec{
 		Name: "ionlink",
@@ -145,7 +167,7 @@ func (d *IonLinkDialer) startManaged(ctx context.Context, addr, mycall string) e
 			Bandwidth: parseIonLinkBandwidth(d.Bandwidth),
 			InDev:     inDev,
 			OutDev:    outDev,
-			Flags:     d.Flags,
+			Flags:     flags,
 		}),
 		ReadyAddr: ready,
 		OnLog:     d.OnLog,
@@ -159,9 +181,22 @@ func (d *IonLinkDialer) startManaged(ctx context.Context, addr, mycall string) e
 	return nil
 }
 
-func resolveIonLinkPath(configured string) (string, error) {
+// ResolveIonLinkBinary finds the ionlink executable HamMail would launch.
+func ResolveIonLinkBinary(configured string) (string, error) {
+	return resolveIonLinkPath(configured, nil)
+}
+
+// IonLinkSupportsRigctld reports whether this ionlink advertises --rigctld-addr.
+func IonLinkSupportsRigctld(path string) bool {
+	return tnc.SupportsFlag(path, "--rigctld-addr")
+}
+
+func resolveIonLinkPath(configured string, onLog func(string)) (string, error) {
 	exe, _ := os.Executable()
-	path, err := tnc.DiscoverIonLink(configured, exe)
+	path, missing, err := tnc.DiscoverIonLinkPath(configured, exe)
+	if missing != "" && onLog != nil && path != "" {
+		onLog("Saved ionlink path " + missing + " was missing; using " + path)
+	}
 	if err != nil {
 		return "", err
 	}

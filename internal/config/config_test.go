@@ -686,6 +686,51 @@ func TestApplySettingsWindowPreservesHiddenKeys(t *testing.T) {
 	}
 }
 
+func TestConfigUpgradeUnknownGardopRigAndDefaultAudio(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	unknown := []byte(`{
+  "callsign": "N0CALL",
+  "gardop_rig": "mystery",
+  "rig_mode": "none",
+  "ionlink_managed": false,
+  "gardop_rx_device": "USB Audio Codec",
+  "ionlink_in_dev": "Built-in Microphone"
+}
+`)
+	if err := os.WriteFile(path, unknown, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom: %v", err)
+	}
+	if got.RigPTT {
+		t.Fatal("unknown gardop_rig must not turn PTT via rig on")
+	}
+	if got.RigMode != RigModeNone {
+		t.Fatalf("RigMode = %q", got.RigMode)
+	}
+	if !got.RadioAudioSplit() {
+		t.Fatal("split audio should stay split on load")
+	}
+
+	got.GardopRXDevice = ""
+	got.GardopTXDevice = ""
+	got.IonLinkInDev = ""
+	got.IonLinkOutDev = ""
+	if err := got.SaveTo(path); err != nil {
+		t.Fatalf("SaveTo: %v", err)
+	}
+	reloaded, err := LoadFrom(path)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if reloaded.GardopRXDevice != "" || reloaded.IonLinkInDev != "" {
+		t.Fatalf("Default did not survive save and reload: %q %q", reloaded.GardopRXDevice, reloaded.IonLinkInDev)
+	}
+}
+
 func TestLoadExistingIonLinkManagedTrue(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")

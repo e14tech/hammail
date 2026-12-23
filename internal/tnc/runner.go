@@ -126,7 +126,12 @@ func (p *Process) waitReady(ctx context.Context) error {
 		conn, err := net.DialTimeout("tcp", p.spec.ReadyAddr, 200*time.Millisecond)
 		if err == nil {
 			_ = conn.Close()
-			return nil
+			select {
+			case <-p.exited:
+				return fmt.Errorf("%s exited before listening on %s: %v%s", p.spec.Name, p.spec.ReadyAddr, p.exitErr, p.stderrSuffix())
+			default:
+				return nil
+			}
 		}
 		last = err
 		time.Sleep(50 * time.Millisecond)
@@ -185,32 +190,31 @@ func (p *Process) Stop() error {
 		return nil
 	}
 	p.mu.Lock()
-	if p.stopped {
-		p.mu.Unlock()
-		return nil
-	}
+	first := !p.stopped
 	p.stopped = true
 	p.mu.Unlock()
 
-	select {
-	case <-p.exited:
-		return nil
-	default:
-	}
+	if first {
+		select {
+		case <-p.exited:
+			return nil
+		default:
+		}
 
-	p.logf("Stopping %s pid %d", p.spec.Name, p.cmd.Process.Pid)
-	_ = p.cmd.Process.Signal(syscall.SIGTERM)
+		p.logf("Stopping %s pid %d", p.spec.Name, p.cmd.Process.Pid)
+		_ = p.cmd.Process.Signal(syscall.SIGTERM)
 
-	timer := time.NewTimer(p.spec.StopTimeout)
-	defer timer.Stop()
-	select {
-	case <-p.exited:
-		return nil
-	case <-timer.C:
-		_ = p.cmd.Process.Kill()
-		<-p.exited
-		return nil
+		timer := time.NewTimer(p.spec.StopTimeout)
+		select {
+		case <-p.exited:
+			timer.Stop()
+			return nil
+		case <-timer.C:
+			_ = p.cmd.Process.Kill()
+		}
 	}
+	<-p.exited
+	return nil
 }
 
 func (p *Process) stderrSuffix() string {

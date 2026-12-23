@@ -16,6 +16,7 @@ import (
 // ManagedARDOP starts a local gardop process for an ARDOP session.
 type ManagedARDOP struct {
 	Enabled    bool
+	Managed    bool
 	Path       string
 	Addr       string
 	Call       string
@@ -30,10 +31,11 @@ type ManagedARDOP struct {
 	OnLog      func(string)
 	OnEvent    func(telemetry.Event)
 
-	mu      sync.Mutex
-	proc    *tnc.Process
-	cancel  context.CancelFunc
-	tcpSeen bool
+	mu       sync.Mutex
+	proc     *tnc.Process
+	cancel   context.CancelFunc
+	tcpSeen  bool
+	launched bool
 }
 
 // Start launches gardop when managed mode is enabled.
@@ -46,16 +48,28 @@ func (m *ManagedARDOP) Start(ctx context.Context) error {
 		addr = DefaultARDOPAddr
 	}
 	addr = normalizeARDOPAddr(addr)
+	if !LoopbackAddr(addr) {
+		if m.OnLog != nil {
+			m.OnLog("ARDOP address is not local; HamMail will connect to the TNC already configured there")
+		}
+		return nil
+	}
+	if AddrListening(tnc.LoopbackReadyAddr(addr, 8515)) {
+		if m.Managed {
+			return fmt.Errorf("another TNC, maybe a leftover gardop, is already using %s", addr)
+		}
+		if m.OnLog != nil {
+			m.OnLog("Using the ARDOP TNC already listening on " + addr)
+		}
+		return nil
+	}
 	port, err := tnc.PortFromAddr(addr, 8515)
 	if err != nil {
 		return err
 	}
-	path, err := resolveGardopPath(m.Path)
+	path, err := resolveGardopPath(m.Path, m.OnLog)
 	if err != nil {
 		return err
-	}
-	if _, err := tnc.LookPath(path); err != nil {
-		return fmt.Errorf("gardop binary not found next to hammail or on PATH")
 	}
 	grid := strings.ToUpper(strings.TrimSpace(m.Grid))
 	if grid == "" {
@@ -126,6 +140,9 @@ func (m *ManagedARDOP) Start(ctx context.Context) error {
 	}
 	proc, err := tnc.Start(ctx, spec)
 	if err != nil {
+		if m.Rig != "" && m.Rig != tnc.GardopRigNone {
+			return fmt.Errorf("gardop could not start or could not reach rig control at %s: %w", m.RigAddr, err)
+		}
 		return err
 	}
 
@@ -133,6 +150,7 @@ func (m *ManagedARDOP) Start(ctx context.Context) error {
 	m.mu.Lock()
 	m.proc = proc
 	m.cancel = cancel
+	m.launched = true
 	m.mu.Unlock()
 
 	if statusAddr != "" && m.OnEvent != nil {
@@ -166,6 +184,7 @@ func (m *ManagedARDOP) Stop() error {
 	m.proc = nil
 	m.cancel = nil
 	m.tcpSeen = false
+	m.launched = false
 	m.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -181,6 +200,7 @@ func ManagedARDOPFromConfig(cfg config.Config, onLog func(string)) *ManagedARDOP
 	cfg = cfg.Normalize()
 	return &ManagedARDOP{
 		Enabled:    true,
+		Managed:    cfg.ManagedGardop(),
 		Path:       cfg.GardopPath,
 		Addr:       cfg.ARDOPAddress,
 		Call:       cfg.Callsign,
@@ -194,6 +214,16 @@ func ManagedARDOPFromConfig(cfg config.Config, onLog func(string)) *ManagedARDOP
 		StatusAddr: cfg.GardopStatusAddr,
 		OnLog:      onLog,
 	}
+}
+
+// Launched reports whether this session started the gardop process.
+func (m *ManagedARDOP) Launched() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.launched
 }
 
 func (m *ManagedARDOP) tcpLive() bool {
@@ -215,11 +245,14 @@ func resolveGardopAudio(path, rx, tx string) (string, string) {
 	return rxArg, txArg
 }
 
-func resolveGardopPath(configured string) (string, error) {
+func resolveGardopPath(configured string, onLog func(string)) (string, error) {
 	exe, _ := os.Executable()
-	path, err := tnc.DiscoverGardop(configured, exe)
+	path, missing, err := tnc.DiscoverGardopPath(configured, exe)
+	if missing != "" && onLog != nil {
+		onLog("Saved gardop path " + missing + " was missing; using " + path)
+	}
 	if err != nil {
-		return "", fmt.Errorf("gardop binary not found next to hammail or on PATH")
+		return "", err
 	}
 	return path, nil
 }

@@ -3,9 +3,9 @@
 ## 0.6.2
 
 - Fix outgoing Telnet, ARDOP, and IonLink connects that hung after the CMS greeting. HamMail is the calling station, so it now answers the B2F handshake and sends the `;PR:` secure-login reply instead of waiting as session master.
-- Replace the **ARDOP / gardop**, **gardop companion TNC**, and **IonLink TNC** Settings sections with one **Radio Audio** section. gardop and IonLink keep separate Audio Input and Audio Output pairs because a shared device name is not unique when two sound cards report the same name. Bandwidth moves to the radio Connect window.
+- Replace the **ARDOP / gardop**, **gardop companion TNC**, and **IonLink TNC** Settings sections with one **Radio Audio** section and one shared Audio Input and Audio Output. Bandwidth moves to the radio Connect window.
 - Hide advanced modem keys in Settings while continuing to honor values already saved in `config.json`. Saving Settings does not reset those keys. HamMail finds `gardop` and `ionlink` next to its own binary, then on `PATH`, and reports a clear error when the needed binary is missing.
-- Make Rig Control the only rig setup. Legacy `gardop_rig` values, including `flrig` and `xmlrpc`, migrate into Rig Control with PTT enabled. gardop is launched with `--rig none`, and HamMail releases PTT when an ARDOP session ends or is aborted.
+- Make Rig Control the only rig setup. A launched gardop or IonLink keys the radio when **PTT via rig** is on. HamMail keys only an external ARDOP TNC, and still sends a final unkey after the modem exits. Released IonLink cannot key through Hamlib unless it advertises `--rigctld-addr`.
 - Add `THIRD_PARTY_LICENSES` and include `LICENSE`, `THIRD_PARTY_LICENSES`, `LICENSE.gardop`, and `THIRD_PARTY_LICENSES.gardop` in the companion release bundle.
 - Print a short Built with table from `hammail --version`, add `hammail --licenses` for the complete table and full texts, and replace Help → About HamMail with a resizable window that shows a short component list, a **Show all components** checkbox, the selected license text, gardop and IonLink tabs, and an About Qt button.
 - Replace gardop RX/TX device text fields with **Audio Input** and **Audio Output** dropdowns, plus **Refresh**, for both gardop and IonLink. Device lists come from the companion modem `--list-audio` output when available.

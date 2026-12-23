@@ -67,6 +67,25 @@ func TestDiscoverGardopFallsBackToPATH(t *testing.T) {
 	}
 }
 
+func TestDiscoverGardopFallsBackWhenSavedPathMissing(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "hammail")
+	if err := os.WriteFile(exe, []byte("hammail"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	companion := filepath.Join(dir, GardopBinaryName())
+	if err := os.WriteFile(companion, []byte("gardop"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, missing, err := DiscoverGardopPath(filepath.Join(dir, "missing-gardop"), exe)
+	if err != nil {
+		t.Fatalf("DiscoverGardopPath: %v", err)
+	}
+	if missing == "" || got != companion {
+		t.Fatalf("fallback = %q missing = %q, want companion %q", got, missing, companion)
+	}
+}
+
 func TestCompanionPathMissing(t *testing.T) {
 	if got := CompanionPath(filepath.Join(t.TempDir(), "hammail"), GardopBinaryName()); got != "" {
 		t.Fatalf("missing companion = %q", got)

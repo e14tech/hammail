@@ -46,12 +46,19 @@ func CompanionPath(exePath, name string) string {
 //  2. companion binary next to the hammail executable
 //  3. exec.LookPath("gardop")
 func DiscoverGardop(configured, exePath string) (string, error) {
+	path, _, err := DiscoverGardopPath(configured, exePath)
+	return path, err
+}
+
+// DiscoverGardopPath resolves gardop and reports a saved path that was missing.
+func DiscoverGardopPath(configured, exePath string) (string, string, error) {
 	configured = strings.TrimSpace(configured)
+	missing := ""
 	if configured != "" && !isDefaultGardopName(configured) {
 		if resolved, err := LookPath(configured); err == nil {
-			return resolved, nil
+			return resolved, "", nil
 		}
-		return "", fmt.Errorf("gardop binary not found at %s", configured)
+		missing = configured
 	}
 
 	if exePath == "" {
@@ -64,19 +71,22 @@ func DiscoverGardop(configured, exePath string) (string, error) {
 			exePath = resolved
 		}
 		if companion := CompanionPath(exePath, GardopBinaryName()); companion != "" {
-			return companion, nil
+			return companion, missing, nil
 		}
 		if runtime.GOOS == "windows" {
 			if companion := CompanionPath(exePath, "gardop"); companion != "" {
-				return companion, nil
+				return companion, missing, nil
 			}
 		}
 	}
 
 	if found, err := exec.LookPath(DefaultGardopPath); err == nil {
-		return found, nil
+		return found, missing, nil
 	}
-	return "", fmt.Errorf("gardop binary not found next to hammail or on PATH")
+	if missing != "" {
+		return "", missing, fmt.Errorf("gardop binary not found at %s, next to hammail, or on PATH", missing)
+	}
+	return "", "", fmt.Errorf("gardop binary not found next to hammail or on PATH")
 }
 
 func isDefaultGardopName(path string) bool {
@@ -91,12 +101,19 @@ func isDefaultGardopName(path string) bool {
 //  2. companion binary next to the hammail executable
 //  3. exec.LookPath("ionlink")
 func DiscoverIonLink(configured, exePath string) (string, error) {
+	path, _, err := DiscoverIonLinkPath(configured, exePath)
+	return path, err
+}
+
+// DiscoverIonLinkPath resolves ionlink and reports a saved path that was missing.
+func DiscoverIonLinkPath(configured, exePath string) (string, string, error) {
 	configured = strings.TrimSpace(configured)
+	missing := ""
 	if configured != "" && !isDefaultIonLinkName(configured) {
 		if resolved, err := LookPath(configured); err == nil {
-			return resolved, nil
+			return resolved, "", nil
 		}
-		return "", fmt.Errorf("ionlink binary not found at %s", configured)
+		missing = configured
 	}
 
 	if exePath == "" {
@@ -109,19 +126,22 @@ func DiscoverIonLink(configured, exePath string) (string, error) {
 			exePath = resolved
 		}
 		if companion := CompanionPath(exePath, IonLinkBinaryName()); companion != "" {
-			return companion, nil
+			return companion, missing, nil
 		}
 		if runtime.GOOS == "windows" {
 			if companion := CompanionPath(exePath, "ionlink"); companion != "" {
-				return companion, nil
+				return companion, missing, nil
 			}
 		}
 	}
 
 	if found, err := exec.LookPath(DefaultIonLinkPath); err == nil {
-		return found, nil
+		return found, missing, nil
 	}
-	return "", fmt.Errorf("ionlink binary not found next to hammail or on PATH")
+	if missing != "" {
+		return "", missing, fmt.Errorf("ionlink binary not found at %s, next to hammail, or on PATH", missing)
+	}
+	return "", "", fmt.Errorf("ionlink binary not found next to hammail or on PATH")
 }
 
 func isDefaultIonLinkName(path string) bool {

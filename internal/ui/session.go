@@ -127,6 +127,14 @@ func (d *sessionDialog) apply(ev session.Event) {
 	}
 }
 
+func (d *sessionDialog) warnStuckTransmit() {
+	if d == nil {
+		return
+	}
+	d.status.SetText(session.StuckTransmitWarning())
+	d.log.AppendPlainText(session.StuckTransmitWarning())
+}
+
 func (d *sessionDialog) finish(err error) {
 	d.finished = true
 	d.failed = err != nil

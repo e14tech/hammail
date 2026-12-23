@@ -91,6 +91,7 @@ type Config struct {
 	ARDOPBandwidth string `json:"ardop_bandwidth,omitempty"`
 	ARDOPCWID      bool   `json:"ardop_cwid,omitempty"`
 
+	GardopManaged    *bool  `json:"gardop_managed,omitempty"`
 	GardopPath       string `json:"gardop_path,omitempty"`
 	GardopAudio      string `json:"gardop_audio,omitempty"`
 	GardopRXDevice   string `json:"gardop_rx_device,omitempty"`
@@ -225,7 +226,10 @@ func LoadFrom(path string) (Config, error) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return Config{}, fmt.Errorf("parse config: %w", err)
 	}
-	return cfg.Normalize(), nil
+	cfg = cfg.Normalize()
+	cfg = cfg.migrateGardopRig()
+	cfg = cfg.migrateRadioAudio()
+	return cfg, nil
 }
 
 // Save writes the config to the default path with mode 0600.
@@ -341,8 +345,6 @@ func (c Config) Normalize() Config {
 	if c.PropEngine == "" {
 		c.PropEngine = PropEngineBuiltin
 	}
-	c = c.migrateGardopRig()
-	c = c.migrateRadioAudio()
 	return c
 }
 
@@ -380,9 +382,11 @@ func (c Config) migrateGardopRig() Config {
 	if rig == "" || rig == DefaultGardopRig {
 		return c
 	}
+	known := false
 	if c.RigMode == RigModeNone {
 		switch rig {
 		case "rigctld":
+			known = true
 			c.RigMode = RigModeRigctld
 			if addr := strings.TrimSpace(c.GardopRigAddr); addr != "" {
 				c.RigAddress = addr
@@ -390,6 +394,7 @@ func (c Config) migrateGardopRig() Config {
 				c.RigAddress = DefaultRigctldAddress
 			}
 		case "flrig", "xmlrpc":
+			known = true
 			c.RigMode = RigModeXMLRPC
 			if addr := xmlrpcAddressFromGardop(c.GardopRigAddr); addr != "" {
 				c.RigAddress = addr
@@ -397,10 +402,18 @@ func (c Config) migrateGardopRig() Config {
 				c.RigAddress = DefaultXMLRPCAddress
 			}
 		}
+	} else {
+		switch rig {
+		case "rigctld", "flrig", "xmlrpc":
+			known = true
+		}
 	}
-	// Old configs keyed the radio from gardop --rig. Rig Control is now the
-	// only keying path, so turn PTT via rig on and stop launching gardop
-	// with its own rig flags.
+	if !known {
+		// An unknown saved gardop_rig must not turn PTT via rig on.
+		return c
+	}
+	// Old configs keyed the radio from gardop --rig. Pass Rig Control down
+	// and turn PTT via rig on so the launched modem can key.
 	c.RigPTT = true
 	c.GardopRig = DefaultGardopRig
 	c.GardopRigAddr = ""
@@ -439,8 +452,16 @@ func shareAudioDevice(gardop, ionlink string) (string, string) {
 
 // RadioAudioSplit reports whether saved gardop and IonLink devices disagree.
 func (c Config) RadioAudioSplit() bool {
-	c = c.Normalize()
 	return audioDevicesDiffer(c.GardopRXDevice, c.IonLinkInDev) || audioDevicesDiffer(c.GardopTXDevice, c.IonLinkOutDev)
+}
+
+// SetSharedRadioAudio writes one input/output choice to both modems.
+func (c Config) SetSharedRadioAudio(rx, tx string) Config {
+	c.GardopRXDevice = normalizeAudioDevice(rx)
+	c.GardopTXDevice = normalizeAudioDevice(tx)
+	c.IonLinkInDev = c.GardopRXDevice
+	c.IonLinkOutDev = c.GardopTXDevice
+	return c
 }
 
 func audioDevicesDiffer(a, b string) bool {
@@ -713,10 +734,16 @@ func (c Config) IonLinkBandwidthHz() int {
 }
 
 // ManagedGardop reports whether HamMail should auto-launch the companion gardop TNC.
-// ARDOP sessions always use the bundled drop-in gardop binary.
+// A missing key means launch. A saved false uses an already-listening TNC.
 func (c Config) ManagedGardop() bool {
-	return true
+	if c.GardopManaged == nil {
+		return true
+	}
+	return *c.GardopManaged
 }
+
+// BoolPtr returns a pointer to v for optional config flags.
+func BoolPtr(v bool) *bool { return &v }
 
 func validCallsign(call string) bool {
 	if len(call) < 3 || len(call) > 10 {
