@@ -7,13 +7,18 @@ import (
 
 	qt "github.com/mappu/miqt/qt6"
 
+	"github.com/e14tech/hammail/internal/licenses"
 	"github.com/e14tech/hammail/internal/ui"
 	"github.com/e14tech/hammail/internal/version"
 )
 
 func main() {
-	if wantsVersion(os.Args[1:]) {
-		fmt.Println("hammail " + version.String())
+	if wantsFlag(os.Args[1:], "--version", "-version") {
+		fmt.Print(licenses.FormatVersion(version.String()))
+		return
+	}
+	if wantsFlag(os.Args[1:], "--licenses", "-licenses") {
+		fmt.Print(licenses.FormatLicenses(version.String()))
 		return
 	}
 
@@ -30,10 +35,12 @@ func main() {
 	qt.QApplication_Exec()
 }
 
-func wantsVersion(args []string) bool {
+func wantsFlag(args []string, names ...string) bool {
 	for _, arg := range args {
-		if arg == "--version" || arg == "-version" {
-			return true
+		for _, name := range names {
+			if arg == name {
+				return true
+			}
 		}
 	}
 	return false
