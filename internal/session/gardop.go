@@ -154,7 +154,7 @@ func (m *ManagedARDOP) Start(ctx context.Context) error {
 	}
 	proc, err := tnc.Start(ctx, spec)
 	if err != nil {
-		if !strings.Contains(err.Error(), "start gardop") {
+		if tnc.ProcessWasStarted(err) {
 			m.mu.Lock()
 			m.launched = true
 			m.mu.Unlock()
@@ -213,7 +213,6 @@ func (m *ManagedARDOP) Stop() error {
 	m.mu.Lock()
 	if m.proc == proc {
 		m.proc = nil
-		m.launched = false
 	}
 	m.mu.Unlock()
 	return err
@@ -238,6 +237,30 @@ func ManagedARDOPFromConfig(cfg config.Config, onLog func(string)) *ManagedARDOP
 		StatusAddr: cfg.GardopStatusAddr,
 		OnLog:      onLog,
 	}
+}
+
+// ProcessGone reports whether the gardop process has exited or was never started.
+func (m *ManagedARDOP) ProcessGone() bool {
+	if m == nil {
+		return true
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.proc == nil || m.proc.Exited()
+}
+
+// KillProcess sends SIGKILL to a launched gardop.
+func (m *ManagedARDOP) KillProcess() error {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	proc := m.proc
+	m.mu.Unlock()
+	if proc == nil {
+		return nil
+	}
+	return proc.Kill()
 }
 
 // Launched reports whether this session started the gardop process.

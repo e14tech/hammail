@@ -3,6 +3,7 @@ package tnc
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -13,6 +14,34 @@ import (
 	"syscall"
 	"time"
 )
+
+const stopConfirmWait = 2 * time.Second
+
+// StartError reports a managed TNC start failure and whether the process ran.
+type StartError struct {
+	Started bool
+	Err     error
+}
+
+func (e *StartError) Error() string {
+	if e == nil || e.Err == nil {
+		return "tnc start failed"
+	}
+	return e.Err.Error()
+}
+
+func (e *StartError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+// ProcessWasStarted reports whether Start launched the process before failing.
+func ProcessWasStarted(err error) bool {
+	var startErr *StartError
+	return errors.As(err, &startErr) && startErr.Started
+}
 
 const (
 	defaultReadyTimeout = 8 * time.Second
@@ -36,46 +65,49 @@ type Process struct {
 	spec Spec
 	cmd  *exec.Cmd
 
-	mu      sync.Mutex
-	logMu   sync.Mutex
-	stderr  []string
-	exited  chan struct{}
-	exitErr error
-	stopped bool
+	mu       sync.Mutex
+	logMu    sync.Mutex
+	stderr   []string
+	exited   chan struct{}
+	exitErr  error
+	stopped  bool
+	stopDone chan struct{}
+	stopErr  error
 }
 
 // Start launches the TNC, captures stderr, and waits until ReadyAddr accepts TCP.
 func Start(ctx context.Context, spec Spec) (*Process, error) {
 	spec = spec.normalized()
 	if spec.Path == "" {
-		return nil, fmt.Errorf("%s binary path is empty", spec.Name)
+		return nil, &StartError{Err: fmt.Errorf("%s binary path is empty", spec.Name)}
 	}
 	if spec.ReadyAddr == "" {
-		return nil, fmt.Errorf("%s ready address is empty", spec.Name)
+		return nil, &StartError{Err: fmt.Errorf("%s ready address is empty", spec.Name)}
 	}
 
 	cmd := exec.Command(spec.Path, spec.Args...)
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		return nil, fmt.Errorf("start %s: %w", spec.Name, err)
+		return nil, &StartError{Err: fmt.Errorf("start %s: %w", spec.Name, err)}
 	}
 	var stdout io.ReadCloser
 	if spec.OnStdoutLine != nil {
 		stdout, err = cmd.StdoutPipe()
 		if err != nil {
-			return nil, fmt.Errorf("start %s: %w", spec.Name, err)
+			return nil, &StartError{Err: fmt.Errorf("start %s: %w", spec.Name, err)}
 		}
 	} else {
 		cmd.Stdout = io.Discard
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start %s (%s): %w", spec.Name, spec.Path, err)
+		return nil, &StartError{Err: fmt.Errorf("start %s (%s): %w", spec.Name, spec.Path, err)}
 	}
 
 	p := &Process{
-		spec:   spec,
-		cmd:    cmd,
-		exited: make(chan struct{}),
+		spec:     spec,
+		cmd:      cmd,
+		exited:   make(chan struct{}),
+		stopDone: make(chan struct{}),
 	}
 	go p.captureStderr(stderr)
 	if stdout != nil {
@@ -87,7 +119,7 @@ func Start(ctx context.Context, spec Spec) (*Process, error) {
 
 	if err := p.waitReady(ctx); err != nil {
 		_ = p.Stop()
-		return nil, err
+		return nil, &StartError{Started: true, Err: err}
 	}
 	p.logf("%s is listening on %s", spec.Name, spec.ReadyAddr)
 	return p, nil
@@ -195,26 +227,64 @@ func (p *Process) Stop() error {
 	p.mu.Unlock()
 
 	if first {
-		select {
-		case <-p.exited:
-			return nil
-		default:
-		}
-
-		p.logf("Stopping %s pid %d", p.spec.Name, p.cmd.Process.Pid)
-		_ = p.cmd.Process.Signal(syscall.SIGTERM)
-
-		timer := time.NewTimer(p.spec.StopTimeout)
-		select {
-		case <-p.exited:
-			timer.Stop()
-			return nil
-		case <-timer.C:
-			_ = p.cmd.Process.Kill()
-		}
+		err := p.stopOnce()
+		p.mu.Lock()
+		p.stopErr = err
+		p.mu.Unlock()
+		close(p.stopDone)
+		return err
 	}
-	<-p.exited
-	return nil
+	<-p.stopDone
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.stopErr
+}
+
+func (p *Process) stopOnce() error {
+	select {
+	case <-p.exited:
+		return nil
+	default:
+	}
+
+	p.logf("Stopping %s pid %d", p.spec.Name, p.cmd.Process.Pid)
+	_ = p.cmd.Process.Signal(syscall.SIGTERM)
+
+	timer := time.NewTimer(p.spec.StopTimeout)
+	defer timer.Stop()
+	select {
+	case <-p.exited:
+		return nil
+	case <-timer.C:
+		_ = p.cmd.Process.Kill()
+	}
+	select {
+	case <-p.exited:
+		return nil
+	case <-time.After(stopConfirmWait):
+		return fmt.Errorf("%s exit was not confirmed", p.spec.Name)
+	}
+}
+
+// Kill sends SIGKILL. The caller still waits for a confirmed exit.
+func (p *Process) Kill() error {
+	if p == nil || p.cmd == nil || p.cmd.Process == nil {
+		return nil
+	}
+	return p.cmd.Process.Kill()
+}
+
+// Exited reports whether the process has been reaped.
+func (p *Process) Exited() bool {
+	if p == nil {
+		return true
+	}
+	select {
+	case <-p.exited:
+		return true
+	default:
+		return false
+	}
 }
 
 func (p *Process) stderrSuffix() string {

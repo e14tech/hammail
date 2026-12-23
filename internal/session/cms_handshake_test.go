@@ -261,9 +261,11 @@ func (c *fakeCMS) serve() {
 				c.inbound = false
 				continue
 			}
+			stopCommentWriter()
 			fmt.Fprint(conn, "FQ\r")
 			return
 		case line == "FQ":
+			stopCommentWriter()
 			return
 		case !sawLogin && (strings.HasPrefix(line, "[") || strings.HasPrefix(line, ";")):
 			// Handshake lines before the secure-login reply.

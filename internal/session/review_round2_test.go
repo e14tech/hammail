@@ -172,8 +172,13 @@ func TestFinalUnkeyAfterModemExit(t *testing.T) {
 	if err := managed.Stop(); err != nil {
 		t.Fatal(err)
 	}
-	if managed.Launched() {
-		t.Fatal("final unkey must wait until the modem has exited")
+	if !managed.ProcessGone() {
+		t.Fatal("modem process should be gone after Stop")
+	}
+	cfg := config.Config{RigMode: config.RigModeXMLRPC, RigPTT: true, RigAddress: "127.0.0.1:12345"}
+	plan := PlanRadioKeying(cfg, config.TransportARDOP, true, false)
+	if !managed.Launched() || !NeedFinalUnkey(cfg, config.TransportARDOP, managed.Launched(), plan) {
+		t.Fatal("Stop must leave Launched true so the final unkey still runs")
 	}
 	gate := newPTTGate(context.Background(), rig, nil)
 	if err := gate.FinalUnkey(); err != nil {
@@ -325,6 +330,78 @@ func freeModemAddr(t *testing.T) string {
 func portOf(addr string) string {
 	_, port, _ := net.SplitHostPort(addr)
 	return port
+}
+
+func TestCloseStopThenSessionCleanupStillUnkeys(t *testing.T) {
+	addr := freeModemAddr(t)
+	helper := writeModemHelper(t)
+	t.Setenv("HAMMAIL_TEST_PORT", portOf(addr))
+	managed := &ManagedARDOP{Enabled: true, Managed: true, Path: helper, Addr: addr, Call: "N0CALL"}
+	if err := managed.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	rig := &scriptRig{}
+	_ = rig.SetPTT(context.Background(), true)
+	dialer := &ARDOPDialer{Rig: rig, OnLog: func(string) {}}
+	cfg := config.Config{RigMode: config.RigModeXMLRPC, RigPTT: true, RigAddress: "127.0.0.1:12345"}
+	plan := PlanRadioKeying(cfg, config.TransportARDOP, true, false)
+
+	if err := StopARDOPModem(dialer, managed); err != nil {
+		t.Fatal(err)
+	}
+	if !managed.ProcessGone() {
+		t.Fatal("managedStop should wait until gardop has exited")
+	}
+	if rig.offCalls != 0 {
+		t.Fatal("managedStop must not unkey before session cleanup")
+	}
+	need := NeedFinalUnkey(cfg, config.TransportARDOP, managed.Launched(), plan)
+	if err := FinishARDOPSession(need, dialer, managed); err != nil {
+		t.Fatal(err)
+	}
+	if rig.keyed || rig.offCalls == 0 {
+		t.Fatal("session cleanup should unkey after the modem exit")
+	}
+}
+
+func TestFinalUnkeyAfterGardopStartFailure(t *testing.T) {
+	rig := &scriptRig{}
+	_ = rig.SetPTT(context.Background(), true)
+	dialer := &ARDOPDialer{Rig: rig}
+	if err := dialer.FinalUnkey(); err != nil {
+		t.Fatal(err)
+	}
+	if rig.keyed || rig.offCalls == 0 {
+		t.Fatal("final unkey must be sent even when the dialer never opened a gate")
+	}
+}
+
+func TestFinalUnkeyAfterHardKill(t *testing.T) {
+	addr := freeModemAddr(t)
+	helper := writeModemHelper(t)
+	t.Setenv("HAMMAIL_TEST_PORT", portOf(addr))
+	managed := &ManagedARDOP{Enabled: true, Managed: true, Path: helper, Addr: addr, Call: "N0CALL"}
+	if err := managed.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	rig := &scriptRig{}
+	_ = rig.SetPTT(context.Background(), true)
+	if err := managed.KillProcess(); err != nil {
+		t.Fatal(err)
+	}
+	dialer := &ARDOPDialer{Rig: rig}
+	cfg := config.Config{RigMode: config.RigModeXMLRPC, RigPTT: true, RigAddress: "127.0.0.1:12345"}
+	plan := PlanRadioKeying(cfg, config.TransportARDOP, true, false)
+	need := NeedFinalUnkey(cfg, config.TransportARDOP, managed.Launched(), plan)
+	if err := FinishARDOPSession(need, dialer, managed); err != nil {
+		t.Fatal(err)
+	}
+	if !managed.ProcessGone() {
+		t.Fatal("hard-killed modem should be gone before the final unkey returns")
+	}
+	if rig.keyed || rig.offCalls == 0 {
+		t.Fatal("final unkey should follow a SIGKILL")
+	}
 }
 
 func containsPort(msg, addr string) bool {

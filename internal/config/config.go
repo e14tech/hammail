@@ -220,8 +220,9 @@ func LoadFrom(path string) (Config, error) {
 		}
 		return Config{}, fmt.Errorf("read config: %w", err)
 	}
-	// Existing files were written when IonLink auto-launch defaulted off, and
-	// Save omitted a false value. Keep that off unless the file turned it on.
+	// ionlink_managed is ignored. It is read only so old files still load,
+	// and Save does not write it back. HamMail launches IonLink unless one
+	// is already listening.
 	cfg.IonLinkManaged = false
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return Config{}, fmt.Errorf("parse config: %w", err)

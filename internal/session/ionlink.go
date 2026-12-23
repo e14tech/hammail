@@ -195,7 +195,7 @@ func (d *IonLinkDialer) startManaged(ctx context.Context, addr, mycall string) e
 		OnLog:     d.OnLog,
 	})
 	if err != nil {
-		if !strings.Contains(err.Error(), "start ionlink") {
+		if tnc.ProcessWasStarted(err) {
 			d.mu.Lock()
 			d.started = true
 			d.mu.Unlock()
@@ -207,6 +207,30 @@ func (d *IonLinkDialer) startManaged(ctx context.Context, addr, mycall string) e
 	d.started = true
 	d.mu.Unlock()
 	return nil
+}
+
+// ProcessGone reports whether the ionlink process has exited or was never started.
+func (d *IonLinkDialer) ProcessGone() bool {
+	if d == nil {
+		return true
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.proc == nil || d.proc.Exited()
+}
+
+// KillProcess sends SIGKILL to a launched ionlink.
+func (d *IonLinkDialer) KillProcess() error {
+	if d == nil {
+		return nil
+	}
+	d.mu.Lock()
+	proc := d.proc
+	d.mu.Unlock()
+	if proc == nil {
+		return nil
+	}
+	return proc.Kill()
 }
 
 // Started reports whether this dialer started ionlink, even after it stopped.

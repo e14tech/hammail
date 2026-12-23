@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/e14tech/hammail/internal/config"
+	"github.com/e14tech/hammail/internal/ionlink"
 	"github.com/e14tech/hammail/internal/tnc"
 )
 
@@ -173,7 +174,7 @@ func DecideGardopLaunch(cfg config.Config) (LaunchDecision, error) {
 // DecideIonLinkLaunch checks the IonLink command and data ports once.
 func DecideIonLinkLaunch(cfg config.Config) (LaunchDecision, error) {
 	cfg = cfg.Normalize()
-	addr := cfg.IonLinkAddress
+	addr := ionlink.NormalizeAddr(cfg.IonLinkAddress)
 	if !LoopbackAddr(addr) {
 		return LaunchDecision{Summary: "IonLink address is not local; connecting only"}, nil
 	}

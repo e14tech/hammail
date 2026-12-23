@@ -218,10 +218,7 @@ func (d *ARDOPDialer) FinalUnkey() error {
 	gate := d.gate
 	d.mu.Unlock()
 	if gate == nil {
-		if !d.PTTViaRig && !d.FaultUnkey {
-			return nil
-		}
-		gate = newPTTGate(context.Background(), d.Rig, d.OnLog)
+		gate = NewFinalUnkeyGate(d.Rig, d.OnLog)
 	}
 	return gate.FinalUnkey()
 }
@@ -348,14 +345,20 @@ func abortARDOPDial(tnc *ardop.TNC, done <-chan ardopDialResult) ardopDialResult
 			got = true
 		case <-time.After(ardopInterruptWait):
 			tnc.Interrupt()
-			res = <-done
+			select {
+			case res = <-done:
+			case <-time.After(ardopInterruptWait):
+			}
 		}
 	}
 	select {
 	case <-abortDone:
 	case <-time.After(ardopInterruptWait):
 		tnc.Interrupt()
-		<-abortDone
+		select {
+		case <-abortDone:
+		case <-time.After(ardopInterruptWait):
+		}
 	}
 	return res
 }
