@@ -39,6 +39,7 @@ type settingsDialog struct {
 	audioPlayback []audio.Device
 	audioNote     *qt.QLabel
 	audioDirty    bool
+	audioLoading  bool
 
 	rigMode      *qt.QComboBox
 	rigAddr      *qt.QLineEdit
@@ -144,10 +145,16 @@ func newSettingsDialog(parent *qt.QWidget, cfg config.Config, onInitialize func(
 	refreshIn.OnClicked(reload)
 	refreshOut.OnClicked(reload)
 	d.audioRX.OnCurrentTextChanged(func(string) {
+		if d.audioLoading {
+			return
+		}
 		d.audioDirty = true
 		d.updateAudioNote()
 	})
 	d.audioTX.OnCurrentTextChanged(func(string) {
+		if d.audioLoading {
+			return
+		}
 		d.audioDirty = true
 		d.updateAudioNote()
 	})
@@ -497,6 +504,8 @@ func (d *settingsDialog) updateAudioNote() {
 }
 
 func (d *settingsDialog) reloadRadioAudio(rx, tx string) {
+	d.audioLoading = true
+	defer func() { d.audioLoading = false }()
 	gardopPath := strings.TrimSpace(d.saved.GardopPath)
 	if gardopPath == "" {
 		gardopPath = config.DefaultGardopPath

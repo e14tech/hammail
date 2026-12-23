@@ -1,6 +1,7 @@
 package session
 
 import (
+	"fmt"
 	"net"
 	"net/url"
 	"strings"
@@ -25,7 +26,7 @@ type KeyingPlan struct {
 // PlanRadioKeying chooses exactly one keyer for a radio session.
 func PlanRadioKeying(cfg config.Config, transport string, launched bool, ionlinkSupportsRigctld bool) KeyingPlan {
 	cfg = cfg.Normalize()
-	ptt := cfg.RigPTT && cfg.RigEnabled() && !(cfg.ManagedHamlib() && cfg.RigPTTMethod == config.RigPTTMethodNone)
+	ptt := RigPTTActive(cfg)
 	switch transport {
 	case config.TransportIonLink:
 		return planIonLinkKeying(cfg, launched, ionlinkSupportsRigctld, ptt)
@@ -133,18 +134,87 @@ func savedIonLinkPTTMode(flags string) string {
 	return ""
 }
 
-// WillLaunchGardop reports whether this config will start gardop for the ARDOP address.
-func WillLaunchGardop(cfg config.Config) bool {
+// RigPTTActive reports whether Rig Control may key the radio.
+func RigPTTActive(cfg config.Config) bool {
+	cfg = cfg.Normalize()
+	return cfg.RigPTT && cfg.RigEnabled() && !(cfg.ManagedHamlib() && cfg.RigPTTMethod == config.RigPTTMethodNone)
+}
+
+// LaunchDecision is the one port check used for the keying plan and launch.
+type LaunchDecision struct {
+	Launch  bool
+	Reuse   bool
+	Summary string
+}
+
+// DecideGardopLaunch checks the ARDOP command and data ports once.
+func DecideGardopLaunch(cfg config.Config) (LaunchDecision, error) {
 	cfg = cfg.Normalize()
 	addr := cfg.ARDOPAddress
+	if addr == "" {
+		addr = DefaultARDOPAddr
+	}
+	addr = normalizeARDOPAddr(addr)
 	if !LoopbackAddr(addr) {
+		return LaunchDecision{Summary: "ARDOP address is not local; connecting only"}, nil
+	}
+	if port := listeningPort(addr); port != "" {
+		if cfg.ManagedGardop() {
+			return LaunchDecision{}, fmt.Errorf("another TNC, maybe a leftover gardop, is already using port %s", port)
+		}
+		return LaunchDecision{Reuse: true, Summary: "Using the ARDOP TNC already listening on port " + port}, nil
+	}
+	if port := listeningPort(dataPortAddr(addr)); port != "" {
+		return LaunchDecision{}, fmt.Errorf("ARDOP data port %s is already in use", port)
+	}
+	return LaunchDecision{Launch: true}, nil
+}
+
+// DecideIonLinkLaunch checks the IonLink command and data ports once.
+func DecideIonLinkLaunch(cfg config.Config) (LaunchDecision, error) {
+	cfg = cfg.Normalize()
+	addr := cfg.IonLinkAddress
+	if !LoopbackAddr(addr) {
+		return LaunchDecision{Summary: "IonLink address is not local; connecting only"}, nil
+	}
+	if port := listeningPort(addr); port != "" {
+		return LaunchDecision{Reuse: true, Summary: "Using the IonLink TNC already listening on port " + port + "; its keying was set elsewhere"}, nil
+	}
+	if port := listeningPort(dataPortAddr(addr)); port != "" {
+		return LaunchDecision{}, fmt.Errorf("IonLink data port %s is already in use", port)
+	}
+	return LaunchDecision{Launch: true}, nil
+}
+
+// NeedFinalUnkey reports whether HamMail must drop PTT after the modem stops.
+func NeedFinalUnkey(cfg config.Config, transport string, launched bool, plan KeyingPlan) bool {
+	if !RigPTTActive(cfg) {
 		return false
 	}
-	listening := AddrListening(addr)
-	if cfg.ManagedGardop() {
-		return !listening
+	if transport == config.TransportIonLink {
+		return launched && plan.ModemKeys && savedIonLinkPTTMode(cfg.IonLinkFlags) == ""
 	}
-	return !listening
+	return plan.HamMailKeys || (launched && plan.ModemKeys)
+}
+
+func listeningPort(addr string) string {
+	if addr == "" || !AddrListening(addr) {
+		return ""
+	}
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	return port
+}
+
+// CheckFlrigReachable stops a launch when the flrig address does not accept TCP.
+func CheckFlrigReachable(address string) error {
+	host := gardopXMLRPCAddr(address)
+	if !AddrListening(host) {
+		return fmt.Errorf("flrig is not accepting connections at %s", host)
+	}
+	return nil
 }
 
 // LoopbackAddr reports whether addr is a local TNC endpoint HamMail may launch.

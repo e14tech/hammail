@@ -221,12 +221,13 @@ func TestWillLaunchGardopPortRules(t *testing.T) {
 	addr := ln.Addr().String()
 
 	managed := config.Config{ARDOPAddress: addr}
-	if WillLaunchGardop(managed) {
+	if _, err := DecideGardopLaunch(managed); err == nil {
 		t.Fatal("managed gardop must not launch onto a busy port")
 	}
 	external := config.Config{ARDOPAddress: addr, GardopManaged: config.BoolPtr(false)}
-	if WillLaunchGardop(external) {
-		t.Fatal("gardop_managed false should use the listening TNC")
+	decision, err := DecideGardopLaunch(external)
+	if err != nil || decision.Launch || !decision.Reuse {
+		t.Fatalf("gardop_managed false should use the listening TNC: %+v %v", decision, err)
 	}
 }
 

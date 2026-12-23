@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"fmt"
+	"log"
 	"net"
 	"strconv"
 	"strings"
@@ -49,6 +50,7 @@ type ARDOPDialer struct {
 type ardopSession struct {
 	tnc       *ardop.TNC
 	closeOnce sync.Once
+	done      chan struct{}
 }
 
 func (s *ardopSession) shutdown() {
@@ -56,26 +58,39 @@ func (s *ardopSession) shutdown() {
 		return
 	}
 	s.closeOnce.Do(func() {
-		if s.tnc == nil {
-			return
-		}
-		done := make(chan struct{})
+		s.done = make(chan struct{})
 		go func() {
-			defer close(done)
+			defer close(s.done)
 			defer func() { recover() }()
-			_ = s.tnc.Close()
-		}()
-		select {
-		case <-done:
-		case <-time.After(ardopAbortWait):
-			s.tnc.Interrupt()
-			select {
-			case <-done:
-			case <-time.After(ardopInterruptWait):
-				s.tnc.Interrupt()
+			if s.tnc != nil {
+				_ = s.tnc.Close()
 			}
-		}
+		}()
 	})
+	if s.done == nil {
+		return
+	}
+	select {
+	case <-s.done:
+		return
+	case <-time.After(ardopAbortWait):
+	}
+	if s.tnc != nil {
+		s.tnc.Interrupt()
+	}
+	select {
+	case <-s.done:
+		return
+	case <-time.After(ardopInterruptWait):
+	}
+	if s.tnc != nil {
+		s.tnc.Interrupt()
+	}
+	select {
+	case <-s.done:
+	case <-time.After(500 * time.Millisecond):
+		log.Printf("ARDOP TNC close did not finish after interrupt")
+	}
 }
 
 // Dial implements Dialer.

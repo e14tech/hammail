@@ -11,10 +11,11 @@ import (
 
 const (
 	pttKeyTimeout     = 2 * time.Second
-	pttUnkeyTimeout   = 700 * time.Millisecond
+	pttUnkeyTimeout   = 2 * time.Second
 	pttCloseWait      = 2 * time.Second
 	pttFinalTries     = 3
-	pttFinalBudget    = 3 * time.Second
+	pttFinalTry       = 1500 * time.Millisecond
+	pttFinalBudget    = 4500 * time.Millisecond
 	stuckTransmitWarn = "The radio may still be transmitting."
 )
 
@@ -26,10 +27,11 @@ type pttGate struct {
 	session context.Context
 	logf    func(string)
 
-	mu       sync.Mutex
-	closing  bool
-	inFlight int
-	closed   chan struct{}
+	mu        sync.Mutex
+	closing   bool
+	inFlight  int
+	closed    chan struct{}
+	closeOnce sync.Once
 }
 
 // NewFinalUnkeyGate builds a gate used only for the teardown unkey.
@@ -67,34 +69,29 @@ func (g *pttGate) SetPTT(on bool) error {
 	g.inFlight--
 	closing := g.closing
 	if g.inFlight == 0 && closing {
-		select {
-		case <-g.closed:
-		default:
-			close(g.closed)
-		}
+		g.signalClosedLocked()
 	}
 	g.mu.Unlock()
 
 	if on && closing {
-		_ = g.unkeyOnce(pttUnkeyTimeout)
+		_ = g.unkeyWithRetry()
 	}
 	return err
 }
 
+func (g *pttGate) signalClosedLocked() {
+	g.closeOnce.Do(func() { close(g.closed) })
+}
+
 func (g *pttGate) apply(on bool) error {
-	var (
-		ctx    context.Context
-		cancel context.CancelFunc
-	)
-	if on {
-		ctx, cancel = context.WithTimeout(g.session, pttKeyTimeout)
-	} else {
-		ctx, cancel = context.WithTimeout(context.Background(), pttUnkeyTimeout)
+	if !on {
+		return g.unkeyWithRetry()
 	}
+	ctx, cancel := context.WithTimeout(g.session, pttKeyTimeout)
 	defer cancel()
-	err := g.rig.SetPTT(ctx, on)
+	err := g.rig.SetPTT(ctx, true)
 	if err != nil {
-		g.log("Rig PTT %s failed: %v", pttWord(on), err)
+		g.log("Rig PTT on failed: %v", err)
 	}
 	return err
 }
@@ -105,15 +102,10 @@ func (g *pttGate) BeginClose() {
 	}
 	g.mu.Lock()
 	g.closing = true
-	idle := g.inFlight == 0
-	g.mu.Unlock()
-	if idle {
-		select {
-		case <-g.closed:
-		default:
-			close(g.closed)
-		}
+	if g.inFlight == 0 {
+		g.signalClosedLocked()
 	}
+	g.mu.Unlock()
 }
 
 // FinalUnkey drops PTT after the modem has stopped. It uses a fresh context
@@ -135,7 +127,7 @@ func (g *pttGate) FinalUnkey() error {
 		if remain <= 0 {
 			break
 		}
-		timeout := pttUnkeyTimeout
+		timeout := pttFinalTry
 		if remain < timeout {
 			timeout = remain
 		}
@@ -160,6 +152,15 @@ func (g *pttGate) UnkeyOff() error {
 	if g == nil || g.rig == nil {
 		return nil
 	}
+	return g.unkeyWithRetry()
+}
+
+func (g *pttGate) unkeyWithRetry() error {
+	err := g.unkeyOnce(pttUnkeyTimeout)
+	if err == nil {
+		return nil
+	}
+	g.log("Unkey failed, retrying once")
 	return g.unkeyOnce(pttUnkeyTimeout)
 }
 
@@ -185,11 +186,4 @@ func (g *pttGate) log(format string, args ...any) {
 // StuckTransmitWarning is the session-log and UI text after a failed final unkey.
 func StuckTransmitWarning() string {
 	return stuckTransmitWarn
-}
-
-func pttWord(on bool) string {
-	if on {
-		return "on"
-	}
-	return "off"
 }

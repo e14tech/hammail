@@ -16,7 +16,7 @@ import (
 
 const (
 	defaultReadyTimeout = 8 * time.Second
-	defaultStopTimeout  = 3 * time.Second
+	defaultStopTimeout  = 5 * time.Second
 )
 
 // Spec describes a managed TNC process.

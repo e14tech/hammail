@@ -64,6 +64,9 @@ type App struct {
 	tncHub        *telemetry.Hub
 	tncPopout     *tncMonitorWindow
 	statusCancel  context.CancelFunc
+	closingApp    bool
+	allowClose    bool
+	sessionRig    rig.Controller
 
 	rigMu  sync.Mutex
 	rigMgr *rig.Manager
@@ -205,9 +208,28 @@ func (a *App) build() {
 	a.window.SetStatusBar(a.status)
 	a.status.ShowMessage("Ready")
 	a.window.OnCloseEvent(func(super func(event *qt.QCloseEvent), event *qt.QCloseEvent) {
-		a.shutdownSession()
-		a.stopManagedRig()
-		super(event)
+		if a.allowClose {
+			a.stopManagedRig()
+			super(event)
+			return
+		}
+		if a.closingApp {
+			event.Ignore()
+			return
+		}
+		a.sessionMu.Lock()
+		running := a.sessionCancel != nil
+		a.sessionMu.Unlock()
+		if !running {
+			a.stopIdleTelemetry()
+			a.stopManagedRig()
+			super(event)
+			return
+		}
+		event.Ignore()
+		a.closingApp = true
+		a.status.ShowMessage("Closing, releasing the radio")
+		go a.finishClose()
 	})
 }
 
@@ -687,8 +709,10 @@ func (a *App) connectTelnet() {
 	if dlg.monitor != nil {
 		dlg.monitor.root.SetVisible(false)
 	}
+	done := make(chan struct{})
 	a.sessionMu.Lock()
 	a.sessionCancel = cancel
+	a.sessionDone = done
 	a.sessionDlg = dlg
 	a.sessionMu.Unlock()
 	a.setConnectEnabled(false)
@@ -697,6 +721,7 @@ func (a *App) connectTelnet() {
 	cfg := a.cfg
 	store := a.store
 	go func() {
+		defer close(done)
 		_, err := session.Run(ctx, session.TelnetConnectOptions(cfg, store, func(ev session.Event) {
 			mainthread.Start(func() {
 				dlg.apply(ev)
@@ -705,6 +730,7 @@ func (a *App) connectTelnet() {
 		mainthread.Start(func() {
 			a.sessionMu.Lock()
 			a.sessionCancel = nil
+			a.sessionDone = nil
 			a.sessionMu.Unlock()
 			a.setConnectEnabled(true)
 			dlg.finish(err)
@@ -793,6 +819,7 @@ func (a *App) runRadioConnect(picker *ardopConnectDialog) {
 					mainthread.Start(func() {
 						a.sessionMu.Lock()
 						a.sessionCancel = nil
+						a.sessionDone = nil
 						a.sessionMu.Unlock()
 						a.setConnectEnabled(true)
 						dlg.finish(startErr)
@@ -806,6 +833,7 @@ func (a *App) runRadioConnect(picker *ardopConnectDialog) {
 				mainthread.Start(func() {
 					a.sessionMu.Lock()
 					a.sessionCancel = nil
+					a.sessionDone = nil
 					a.sessionMu.Unlock()
 					a.setConnectEnabled(true)
 					dlg.finish(openErr)
@@ -834,7 +862,9 @@ func (a *App) runRadioConnect(picker *ardopConnectDialog) {
 		mainthread.Start(func() {
 			a.sessionMu.Lock()
 			a.sessionCancel = nil
+			a.sessionDone = nil
 			a.managedStop = nil
+			a.sessionRig = nil
 			a.sessionMu.Unlock()
 			a.setConnectEnabled(true)
 			dlg.finish(runErr)
@@ -869,22 +899,19 @@ func (a *App) saveConnectBandwidth(target ardopTarget) error {
 	return nil
 }
 
-func (a *App) runARDOPSession(ctx context.Context, cfg config.Config, store *mailstore.Store, controller rig.Controller, target ardopTarget, dlg *sessionDialog, logf func(string)) error {
-	willLaunch := session.WillLaunchGardop(cfg)
-	plan := session.PlanRadioKeying(cfg, config.TransportARDOP, willLaunch, false)
+func (a *App) runARDOPSession(ctx context.Context, cfg config.Config, store *mailstore.Store, controller rig.Controller, target ardopTarget, dlg *sessionDialog, logf func(string)) (err error) {
+	decision, err := session.DecideGardopLaunch(cfg)
+	if err != nil {
+		return err
+	}
+	plan := session.PlanRadioKeying(cfg, config.TransportARDOP, decision.Launch, false)
 	managed := session.ManagedARDOPFromConfig(cfg, logf)
 	managed.Enabled = true
+	managed.Decision = decision
+	managed.Decided = true
 	managed.Rig = plan.GardopRig
 	managed.RigAddr = plan.GardopAddr
 	managed.OnEvent = a.handleTNCEvent
-	if err := managed.Start(ctx); err != nil {
-		return err
-	}
-	if managed.Launched() != willLaunch {
-		plan = session.PlanRadioKeying(cfg, config.TransportARDOP, managed.Launched(), false)
-	}
-	logf(plan.Summary)
-
 	dialer := &session.ARDOPDialer{
 		Addr:       cfg.ARDOPAddress,
 		MyCall:     cfg.Callsign,
@@ -894,45 +921,57 @@ func (a *App) runARDOPSession(ctx context.Context, cfg config.Config, store *mai
 		Rig:        controller,
 		DialHz:     int64(target.DialKHz*1000 + 0.5),
 		PTTViaRig:  plan.HamMailKeys,
-		FaultUnkey: managed.Launched() && plan.ModemKeys && cfg.RigEnabled(),
 		OnLog:      logf,
 	}
+	defer func() {
+		launched := managed.Launched()
+		dialer.BeginClose()
+		_ = dialer.Close()
+		_ = managed.Stop()
+		if session.NeedFinalUnkey(cfg, config.TransportARDOP, launched, plan) {
+			if unkeyErr := dialer.FinalUnkey(); unkeyErr != nil {
+				logf(session.StuckTransmitWarning())
+				mainthread.Start(func() {
+					dlg.warnStuckTransmit()
+				})
+				if err == nil {
+					err = unkeyErr
+				}
+			}
+		}
+	}()
+	if err := managed.Start(ctx); err != nil {
+		return err
+	}
+	dialer.FaultUnkey = managed.Launched() && plan.ModemKeys && cfg.RigEnabled()
+	logf(plan.Summary)
 	a.sessionMu.Lock()
+	a.sessionRig = controller
 	a.managedStop = func() {
 		dialer.BeginClose()
 		_ = dialer.Close()
+		_ = managed.Stop()
 	}
 	a.sessionMu.Unlock()
 
-	_, err := session.Run(ctx, session.ARDOPConnectOptions(cfg, store, dialer, target.Callsign, func(ev session.Event) {
+	_, err = session.Run(ctx, session.ARDOPConnectOptions(cfg, store, dialer, target.Callsign, func(ev session.Event) {
 		mainthread.Start(func() {
 			dlg.apply(ev)
 		})
 	}))
-	dialer.BeginClose()
-	_ = dialer.Close()
-	_ = managed.Stop()
-	if cfg.RigPTT && cfg.RigEnabled() {
-		if unkeyErr := dialer.FinalUnkey(); unkeyErr != nil {
-			logf(session.StuckTransmitWarning())
-			mainthread.Start(func() {
-				dlg.warnStuckTransmit()
-			})
-			if err == nil {
-				err = unkeyErr
-			}
-		}
-	}
 	return err
 }
 
-func (a *App) runIonLinkSession(ctx context.Context, cfg config.Config, store *mailstore.Store, controller rig.Controller, target ardopTarget, dlg *sessionDialog, logf func(string)) error {
+func (a *App) runIonLinkSession(ctx context.Context, cfg config.Config, store *mailstore.Store, controller rig.Controller, target ardopTarget, dlg *sessionDialog, logf func(string)) (err error) {
 	supportsRigctld := false
 	if path, err := session.ResolveIonLinkBinary(cfg.IonLinkPath); err == nil {
 		supportsRigctld = session.IonLinkSupportsRigctld(path)
 	}
-	willLaunch := session.LoopbackAddr(cfg.IonLinkAddress) && !session.AddrListening(cfg.IonLinkAddress)
-	plan := session.PlanRadioKeying(cfg, config.TransportIonLink, willLaunch, supportsRigctld)
+	decision, err := session.DecideIonLinkLaunch(cfg)
+	if err != nil {
+		return err
+	}
+	plan := session.PlanRadioKeying(cfg, config.TransportIonLink, decision.Launch, supportsRigctld)
 	logf(plan.Summary)
 
 	dialer := &session.IonLinkDialer{
@@ -949,6 +988,8 @@ func (a *App) runIonLinkSession(ctx context.Context, cfg config.Config, store *m
 		PTTMode:     plan.IonPTTMode,
 		XMLRPCURL:   plan.IonXMLRPC,
 		RigctldAddr: plan.IonRigctld,
+		Decision:    decision,
+		Decided:     true,
 		OnLog:       logf,
 		OnTelemetry: func(tel ionlink.Telemetry) {
 			text := session.FormatTelemetry(tel)
@@ -959,29 +1000,32 @@ func (a *App) runIonLinkSession(ctx context.Context, cfg config.Config, store *m
 	}
 	stopTCP := session.StartStatusTCP(ctx, cfg.GardopStatusAddr, a.handleTNCEvent, logf)
 	defer stopTCP()
-	defer dialer.Close()
+	defer func() {
+		launched := dialer.Started()
+		_ = dialer.Close()
+		if session.NeedFinalUnkey(cfg, config.TransportIonLink, launched, plan) && controller != nil {
+			gate := session.NewFinalUnkeyGate(controller, logf)
+			if unkeyErr := gate.FinalUnkey(); unkeyErr != nil {
+				logf(session.StuckTransmitWarning())
+				mainthread.Start(func() {
+					dlg.warnStuckTransmit()
+				})
+				if err == nil {
+					err = unkeyErr
+				}
+			}
+		}
+	}()
 	a.sessionMu.Lock()
+	a.sessionRig = controller
 	a.managedStop = func() { _ = dialer.Close() }
 	a.sessionMu.Unlock()
 
-	_, err := session.Run(ctx, session.IonLinkConnectOptions(cfg, store, dialer, target.Callsign, func(ev session.Event) {
+	_, err = session.Run(ctx, session.IonLinkConnectOptions(cfg, store, dialer, target.Callsign, func(ev session.Event) {
 		mainthread.Start(func() {
 			dlg.apply(ev)
 		})
 	}))
-	_ = dialer.Close()
-	if cfg.RigPTT && cfg.RigEnabled() && controller != nil {
-		gate := session.NewFinalUnkeyGate(controller, logf)
-		if unkeyErr := gate.FinalUnkey(); unkeyErr != nil {
-			logf(session.StuckTransmitWarning())
-			mainthread.Start(func() {
-				dlg.warnStuckTransmit()
-			})
-			if err == nil {
-				err = unkeyErr
-			}
-		}
-	}
 	return err
 }
 
@@ -1134,12 +1178,13 @@ func (a *App) stopIdleTelemetry() {
 	}
 }
 
+const closeCap = 25 * time.Second
+
 func (a *App) shutdownSession() {
 	a.stopIdleTelemetry()
 	a.sessionMu.Lock()
 	cancel := a.sessionCancel
 	stop := a.managedStop
-	done := a.sessionDone
 	a.sessionMu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -1147,12 +1192,43 @@ func (a *App) shutdownSession() {
 	if stop != nil {
 		stop()
 	}
+}
+
+func (a *App) finishClose() {
+	a.shutdownSession()
+	a.sessionMu.Lock()
+	done := a.sessionDone
+	controller := a.sessionRig
+	a.sessionMu.Unlock()
+	timedOut := false
 	if done != nil {
 		select {
 		case <-done:
-		case <-time.After(4 * time.Second):
+		case <-time.After(closeCap):
+			timedOut = true
 		}
 	}
+	if timedOut {
+		a.sessionMu.Lock()
+		stop := a.managedStop
+		a.sessionMu.Unlock()
+		if stop != nil {
+			stop()
+		}
+		if controller != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = controller.SetPTT(ctx, false)
+			cancel()
+		}
+		mainthread.Start(func() {
+			a.status.ShowMessage(session.StuckTransmitWarning())
+		})
+	}
+	a.stopManagedRig()
+	mainthread.Start(func() {
+		a.allowClose = true
+		a.window.Close()
+	})
 }
 
 func (a *App) setConnectEnabled(on bool) {

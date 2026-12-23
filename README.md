@@ -280,7 +280,7 @@ These keys stay in `config.json` and keep working. Settings no longer shows them
 | `gardop_rig` / `gardop_rig_addr` | `none` | Legacy gardop keying; migrated into Rig Control on load |
 | `ionlink_address` | `127.0.0.1:8300` | IonLink command host/port |
 | `ionlink_bandwidth` | `2300` | Last IonLink bandwidth chosen in Connect |
-| `ionlink_managed` | `true` for a new config, `false` for an older file that left it off | Auto-launch local ionlink |
+| `ionlink_managed` | ignored | Read so old files load. HamMail launches IonLink unless one is already listening. The key is not written back. |
 | `ionlink_path` | `ionlink` | Override path; otherwise companion next to `hammail`, then `PATH` |
 | `ionlink_flags` | empty | Extra ionlink flags appended at launch |
 

@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/e14tech/hammail/internal/audio"
+	"github.com/e14tech/hammail/internal/config"
 	"github.com/e14tech/hammail/internal/ionlink"
 	"github.com/e14tech/hammail/internal/rig"
 	"github.com/e14tech/hammail/internal/tnc"
@@ -38,11 +39,14 @@ type IonLinkDialer struct {
 	RigctldAddr string
 	OnLog       func(string)
 	OnTelemetry func(ionlink.Telemetry)
+	Decision    LaunchDecision
+	Decided     bool
 
-	mu     sync.Mutex
-	client *ionlink.Client
-	proc   *tnc.Process
-	conn   *ionlink.Conn
+	mu      sync.Mutex
+	client  *ionlink.Client
+	proc    *tnc.Process
+	conn    *ionlink.Conn
+	started bool
 }
 
 // Dial implements Dialer.
@@ -124,17 +128,35 @@ func (d *IonLinkDialer) Close() error {
 }
 
 func (d *IonLinkDialer) startManaged(ctx context.Context, addr, mycall string) error {
-	if !LoopbackAddr(addr) {
-		d.logf("IonLink address is not local; HamMail will connect to the TNC already configured there")
+	decision := d.Decision
+	if !d.Decided {
+		var err error
+		decision, err = DecideIonLinkLaunch(config.Config{IonLinkAddress: addr})
+		if err != nil {
+			return err
+		}
+	} else {
+		now, err := DecideIonLinkLaunch(config.Config{IonLinkAddress: addr})
+		if err != nil {
+			return err
+		}
+		if now.Launch != decision.Launch || now.Reuse != decision.Reuse {
+			return fmt.Errorf("IonLink port state changed before ionlink could start")
+		}
+	}
+	if !decision.Launch {
+		if decision.Summary != "" {
+			d.logf("%s", decision.Summary)
+		}
 		d.Managed = false
 		return nil
+	}
+	if d.PTTMode == "xmlrpc" {
+		if err := CheckFlrigReachable(d.XMLRPCURL); err != nil {
+			return err
+		}
 	}
 	ready := tnc.LoopbackReadyAddr(addr, ionlink.DefaultCmdPort)
-	if AddrListening(ready) {
-		d.logf("Using the IonLink TNC already listening on %s; its keying was set elsewhere", addr)
-		d.Managed = false
-		return nil
-	}
 	port, err := tnc.PortFromAddr(addr, ionlink.DefaultCmdPort)
 	if err != nil {
 		return err
@@ -173,12 +195,28 @@ func (d *IonLinkDialer) startManaged(ctx context.Context, addr, mycall string) e
 		OnLog:     d.OnLog,
 	})
 	if err != nil {
+		if !strings.Contains(err.Error(), "start ionlink") {
+			d.mu.Lock()
+			d.started = true
+			d.mu.Unlock()
+		}
 		return err
 	}
 	d.mu.Lock()
 	d.proc = proc
+	d.started = true
 	d.mu.Unlock()
 	return nil
+}
+
+// Started reports whether this dialer started ionlink, even after it stopped.
+func (d *IonLinkDialer) Started() bool {
+	if d == nil {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.started
 }
 
 // ResolveIonLinkBinary finds the ionlink executable HamMail would launch.
@@ -216,15 +254,30 @@ func resolveIonLinkAudio(path, inDev, outDev string) (string, string) {
 	return inArg, outArg
 }
 
+// Launched reports whether this dialer started the ionlink process.
+func (d *IonLinkDialer) Launched() bool {
+	if d == nil {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.proc != nil
+}
+
 func (d *IonLinkDialer) stopManaged() error {
 	d.mu.Lock()
 	proc := d.proc
-	d.proc = nil
 	d.mu.Unlock()
+	var err error
 	if proc != nil {
-		return proc.Stop()
+		err = proc.Stop()
 	}
-	return nil
+	d.mu.Lock()
+	if d.proc == proc {
+		d.proc = nil
+	}
+	d.mu.Unlock()
+	return err
 }
 
 func (d *IonLinkDialer) qsy(ctx context.Context) error {

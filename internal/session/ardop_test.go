@@ -226,6 +226,7 @@ type mockARDOP struct {
 	data        net.Listener
 	holdConnect bool
 	abortMode   mockAbortMode
+	faultAfter  bool
 
 	mu   sync.Mutex
 	cmds []string
@@ -370,6 +371,9 @@ func (m *mockARDOP) handleCtrl(conn net.Conn) {
 			}
 			fmt.Fprint(conn, "NEWSTATE ISS\r")
 			fmt.Fprint(conn, "CONNECTED N0CALL 500\r")
+			if m.faultAfter {
+				fmt.Fprint(conn, "FAULT audio transmit: rig timeout\r")
+			}
 		case cmd == "ABORT" || cmd == "DISCONNECT":
 			switch m.abortMode {
 			case mockAbortSilent:

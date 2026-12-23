@@ -193,8 +193,15 @@ func (c *fakeCMS) serve() {
 
 	fmt.Fprint(conn, "[WL2K-5.0-B2FWIHJM$]\r;PQ: 34263080\rCMS>\r;;;;;;\r")
 	stopComments := make(chan struct{})
-	defer close(stopComments)
+	commentsDone := make(chan struct{})
+	var stopOnce sync.Once
+	stopCommentWriter := func() {
+		stopOnce.Do(func() { close(stopComments) })
+		<-commentsDone
+	}
+	defer stopCommentWriter()
 	go func() {
+		defer close(commentsDone)
 		ticker := time.NewTicker(200 * time.Millisecond)
 		defer ticker.Stop()
 		for {
@@ -223,6 +230,7 @@ func (c *fakeCMS) serve() {
 		case strings.HasPrefix(line, "F") && len(line) >= 2 && line[1] != '>' && line[1] != 'S' && line[1] != 'F' && line[1] != 'Q':
 			// Proposal block. Keep reading until F>.
 		case strings.HasPrefix(line, "F>"):
+			stopCommentWriter()
 			fmt.Fprint(conn, "FS +\r")
 			if err := discardCompressed(rd); err != nil {
 				return
@@ -230,6 +238,7 @@ func (c *fakeCMS) serve() {
 			fmt.Fprint(conn, "FF\r")
 		case line == "FF":
 			if c.inbound {
+				stopCommentWriter()
 				raw, title, mid, size, compressed, err := inboundFixture()
 				if err != nil {
 					return

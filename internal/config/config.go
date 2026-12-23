@@ -103,7 +103,7 @@ type Config struct {
 
 	IonLinkAddress   string `json:"ionlink_address,omitempty"`
 	IonLinkBandwidth string `json:"ionlink_bandwidth,omitempty"`
-	IonLinkManaged   bool   `json:"ionlink_managed,omitempty"`
+	IonLinkManaged   bool   `json:"ionlink_managed,omitempty"` // ignored; read for old files, not written
 	IonLinkPath      string `json:"ionlink_path,omitempty"`
 	IonLinkInDev     string `json:"ionlink_in_dev,omitempty"`
 	IonLinkOutDev    string `json:"ionlink_out_dev,omitempty"`
@@ -244,6 +244,7 @@ func (c Config) Save() error {
 // SaveTo writes the config to path with mode 0600.
 func (c Config) SaveTo(path string) error {
 	c = c.Normalize()
+	c.IonLinkManaged = false
 	if err := os.MkdirAll(filepath.Dir(path), configDirPerm); err != nil {
 		return fmt.Errorf("create config dir: %w", err)
 	}

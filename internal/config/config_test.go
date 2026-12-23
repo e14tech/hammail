@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -170,8 +171,8 @@ func TestSaveLoadRoundTripAndPermissions(t *testing.T) {
 	if got.IonLinkBandwidth != "500" || got.IonLinkBandwidthHz() != 500 {
 		t.Errorf("IonLinkBandwidth = %q", got.IonLinkBandwidth)
 	}
-	if !got.IonLinkManaged {
-		t.Error("expected IonLink managed launch")
+	if got.IonLinkManaged {
+		t.Error("ionlink_managed should not be written back")
 	}
 	if got.IonLinkPath != "/usr/local/bin/ionlink" {
 		t.Errorf("IonLinkPath = %q", got.IonLinkPath)
@@ -743,5 +744,15 @@ func TestLoadExistingIonLinkManagedTrue(t *testing.T) {
 	}
 	if !got.IonLinkManaged {
 		t.Fatal("saved ionlink_managed true should stay on")
+	}
+	if err := got.SaveTo(path); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "ionlink_managed") {
+		t.Fatalf("ionlink_managed should not be written: %s", raw)
 	}
 }
