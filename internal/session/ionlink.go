@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -86,6 +87,9 @@ func (d *IonLinkDialer) Dial(ctx context.Context, req DialRequest) (net.Conn, er
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		if !d.Managed {
+			return nil, fmt.Errorf("ionlink is not listening on %s: %w", addr, err)
+		}
 		return nil, err
 	}
 
@@ -124,9 +128,9 @@ func (d *IonLinkDialer) startManaged(ctx context.Context, addr, mycall string) e
 	if err != nil {
 		return err
 	}
-	path := strings.TrimSpace(d.BinaryPath)
-	if path == "" {
-		path = tnc.DefaultIonLinkPath
+	path, err := resolveIonLinkPath(d.BinaryPath)
+	if err != nil {
+		return err
 	}
 	inDev, outDev := resolveIonLinkAudio(path, d.InDev, d.OutDev)
 	ready := tnc.LoopbackReadyAddr(addr, port)
@@ -153,6 +157,15 @@ func (d *IonLinkDialer) startManaged(ctx context.Context, addr, mycall string) e
 	d.proc = proc
 	d.mu.Unlock()
 	return nil
+}
+
+func resolveIonLinkPath(configured string) (string, error) {
+	exe, _ := os.Executable()
+	path, err := tnc.DiscoverIonLink(configured, exe)
+	if err != nil {
+		return "", err
+	}
+	return path, nil
 }
 
 func resolveIonLinkAudio(path, inDev, outDev string) (string, string) {

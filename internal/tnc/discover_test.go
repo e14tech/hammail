@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -69,6 +70,35 @@ func TestDiscoverGardopFallsBackToPATH(t *testing.T) {
 func TestCompanionPathMissing(t *testing.T) {
 	if got := CompanionPath(filepath.Join(t.TempDir(), "hammail"), GardopBinaryName()); got != "" {
 		t.Fatalf("missing companion = %q", got)
+	}
+}
+
+func TestDiscoverIonLinkPrefersCompanionThenPATH(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "hammail")
+	if err := os.WriteFile(exe, []byte("hammail"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	companion := filepath.Join(dir, IonLinkBinaryName())
+	if err := os.WriteFile(companion, []byte("ionlink"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := DiscoverIonLink("ionlink", exe)
+	if err != nil {
+		t.Fatalf("DiscoverIonLink: %v", err)
+	}
+	if got != companion {
+		t.Fatalf("companion path = %q, want %q", got, companion)
+	}
+
+	missing := t.TempDir()
+	missingExe := filepath.Join(missing, "hammail")
+	if err := os.WriteFile(missingExe, []byte("hammail"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", missing)
+	if _, err := DiscoverIonLink("", missingExe); err == nil || !strings.Contains(err.Error(), "ionlink") {
+		t.Fatalf("missing ionlink error = %v", err)
 	}
 }
 

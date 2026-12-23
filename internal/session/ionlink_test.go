@@ -111,6 +111,15 @@ func TestManagedARDOPFromConfig(t *testing.T) {
 	if m.Path != "/opt/gardop" || m.Audio != "nosound" || m.TXDelayMs != 120 {
 		t.Fatalf("managed config = %+v", m)
 	}
+	if m.Rig != "none" || m.RigAddr != "" {
+		t.Fatalf("gardop launch rig = %q %q, want none so HamMail owns PTT", m.Rig, m.RigAddr)
+	}
+	args := strings.Join([]string{
+		"--rig", m.Rig,
+	}, " ")
+	if !strings.Contains(args, "--rig none") {
+		t.Fatalf("launch args = %s", args)
+	}
 }
 
 type sessionMockIonLink struct {

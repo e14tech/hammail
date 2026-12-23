@@ -162,6 +162,7 @@ func (d *ARDOPDialer) Close() error {
 	if live != nil {
 		live.shutdown()
 	}
+	d.releasePTT()
 	return nil
 }
 
@@ -173,6 +174,14 @@ func (d *ARDOPDialer) releaseTNC(live *ardopSession) {
 	}
 	d.mu.Unlock()
 	live.shutdown()
+	d.releasePTT()
+}
+
+func (d *ARDOPDialer) releasePTT() {
+	if d == nil || !d.PTTViaRig || d.Rig == nil {
+		return
+	}
+	_ = d.Rig.SetPTT(context.Background(), false)
 }
 
 func (d *ARDOPDialer) qsy(ctx context.Context) error {

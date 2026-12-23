@@ -58,6 +58,9 @@ func TestLoadMissingFileReturnsDefaults(t *testing.T) {
 	if cfg.GardopPath != DefaultGardopPath {
 		t.Errorf("GardopPath = %q, want %q", cfg.GardopPath, DefaultGardopPath)
 	}
+	if !cfg.IonLinkManaged {
+		t.Error("new configs should auto-launch ionlink")
+	}
 	if got := cfg.CMSAddress(); got != DefaultCMSAddress {
 		t.Errorf("CMSAddress = %q, want %q", got, DefaultCMSAddress)
 	}
@@ -152,8 +155,8 @@ func TestSaveLoadRoundTripAndPermissions(t *testing.T) {
 	if got.GardopRXDevice != "USB" || got.GardopTXDevice != "USB" {
 		t.Errorf("gardop devices = %q %q", got.GardopRXDevice, got.GardopTXDevice)
 	}
-	if got.GardopRig != "flrig" || got.GardopRigAddr != "127.0.0.1:12345" {
-		t.Errorf("gardop rig = %q %q", got.GardopRig, got.GardopRigAddr)
+	if got.GardopRig != DefaultGardopRig || got.GardopRigAddr != "" {
+		t.Errorf("migrated gardop rig = %q %q, want none", got.GardopRig, got.GardopRigAddr)
 	}
 	if got.GardopTXDelayMs != 150 {
 		t.Errorf("GardopTXDelayMs = %d", got.GardopTXDelayMs)
@@ -311,6 +314,9 @@ func TestMigrateV03ConfigFillsIonLinkAndGardopDefaults(t *testing.T) {
 	}
 	if !got.ManagedGardop() {
 		t.Error("v0.3 config should use managed gardop")
+	}
+	if got.IonLinkManaged {
+		t.Error("existing configs without ionlink_managed should keep auto-launch off")
 	}
 }
 
@@ -533,5 +539,164 @@ func TestValidateManagedHamlibRequiresModel(t *testing.T) {
 	cfg.RigModel = 3073
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate: %v", err)
+	}
+}
+
+func TestMigrateGardopRigIntoRigControl(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+
+	blankRigctld := []byte(`{
+  "callsign": "N0CALL",
+  "gardop_rig": "rigctld",
+  "rig_mode": "hamlib-managed",
+  "rig_model": 3073,
+  "rigctld_port": 4532
+}
+`)
+	if err := os.WriteFile(path, blankRigctld, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom managed: %v", err)
+	}
+	if got.RigMode != RigModeHamlibManaged || !got.RigPTT {
+		t.Fatalf("managed migration = mode %q ptt %v", got.RigMode, got.RigPTT)
+	}
+	if got.GardopRig != DefaultGardopRig {
+		t.Fatalf("gardop_rig = %q, want none after migration", got.GardopRig)
+	}
+
+	legacyFlrig := []byte(`{
+  "callsign": "N0CALL",
+  "gardop_rig": "flrig",
+  "gardop_rig_addr": "127.0.0.1:12345"
+}
+`)
+	if err := os.WriteFile(path, legacyFlrig, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err = LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom flrig: %v", err)
+	}
+	if got.RigMode != RigModeXMLRPC || got.RigAddress != "http://127.0.0.1:12345" || !got.RigPTT {
+		t.Fatalf("flrig migration = %+v", got)
+	}
+
+	legacyXMLRPC := []byte(`{
+  "callsign": "N0CALL",
+  "gardop_rig": "xmlrpc"
+}
+`)
+	if err := os.WriteFile(path, legacyXMLRPC, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err = LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom xmlrpc: %v", err)
+	}
+	if got.RigMode != RigModeXMLRPC || got.RigAddress != DefaultXMLRPCAddress || !got.RigPTT {
+		t.Fatalf("xmlrpc migration = %+v", got)
+	}
+}
+
+func TestMigrateRadioAudioSharesLoneDeviceAndKeepsSplit(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	lone := []byte(`{
+  "callsign": "N0CALL",
+  "gardop_rx_device": "USB Audio Codec",
+  "gardop_tx_device": "USB Audio Codec"
+}
+`)
+	if err := os.WriteFile(path, lone, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom lone: %v", err)
+	}
+	if got.IonLinkInDev != "USB Audio Codec" || got.IonLinkOutDev != "USB Audio Codec" {
+		t.Fatalf("shared audio = %q %q", got.IonLinkInDev, got.IonLinkOutDev)
+	}
+
+	split := []byte(`{
+  "callsign": "N0CALL",
+  "gardop_rx_device": "SignaLink USB",
+  "gardop_tx_device": "SignaLink USB",
+  "ionlink_in_dev": "Built-in Microphone",
+  "ionlink_out_dev": "Built-in Speakers"
+}
+`)
+	if err := os.WriteFile(path, split, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err = LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom split: %v", err)
+	}
+	if got.GardopRXDevice != "SignaLink USB" || got.IonLinkInDev != "Built-in Microphone" {
+		t.Fatalf("split capture = %q %q", got.GardopRXDevice, got.IonLinkInDev)
+	}
+	if !got.RadioAudioSplit() {
+		t.Fatal("expected split radio audio to stay visible")
+	}
+}
+
+func TestApplySettingsWindowPreservesHiddenKeys(t *testing.T) {
+	saved := Config{
+		Callsign:         "N0CALL",
+		Password:         "pw",
+		GardopPath:       "/opt/gardop",
+		GardopAudio:      "nosound",
+		GardopTXDelayMs:  175,
+		GardopStatusAddr: "127.0.0.1:8517",
+		ARDOPAddress:     "127.0.0.1:8515",
+		ARDOPBandwidth:   "500MAX",
+		ARDOPCWID:        true,
+		IonLinkPath:      "/opt/ionlink",
+		IonLinkAddress:   "127.0.0.1:8300",
+		IonLinkBandwidth: "500",
+		IonLinkManaged:   false,
+		IonLinkFlags:     "--sim",
+		GardopRXDevice:   "USB",
+		IonLinkInDev:     "USB",
+	}.Normalize()
+	window := Config{
+		Callsign:       "N0CALL",
+		Password:       "pw",
+		GardopRXDevice: "USB",
+		GardopTXDevice: "USB",
+		IonLinkInDev:   "USB",
+		IonLinkOutDev:  "USB",
+		RigMode:        RigModeNone,
+		PropEngine:     PropEngineBuiltin,
+	}
+	got := ApplySettingsWindow(saved, window)
+	if got.GardopPath != "/opt/gardop" || got.GardopAudio != "nosound" || got.GardopTXDelayMs != 175 {
+		t.Fatalf("hidden gardop keys = %+v", got)
+	}
+	if got.GardopStatusAddr != "127.0.0.1:8517" || got.ARDOPCWID != true || got.ARDOPBandwidth != "500MAX" {
+		t.Fatalf("hidden ARDOP keys = %+v", got)
+	}
+	if got.IonLinkPath != "/opt/ionlink" || got.IonLinkManaged || got.IonLinkFlags != "--sim" || got.IonLinkBandwidth != "500" {
+		t.Fatalf("hidden ionlink keys = %+v", got)
+	}
+}
+
+func TestLoadExistingIonLinkManagedTrue(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, []byte(`{"callsign":"N0CALL","ionlink_managed":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom: %v", err)
+	}
+	if !got.IonLinkManaged {
+		t.Fatal("saved ionlink_managed true should stay on")
 	}
 }

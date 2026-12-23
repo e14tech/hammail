@@ -742,7 +742,9 @@ func (a *App) ensureRadioPicker(transport string) *ardopConnectDialog {
 		a.connectPicker = newARDOPConnectDialog(a.window.QWidget, a.cfg, transport)
 		a.connectPicker.onPopOut = a.showTNCMonitorPopout
 	} else {
+		a.connectPicker.cfg = a.cfg
 		a.connectPicker.transport.SetCurrentText(transportLabelFor(transport, a.cfg))
+		a.connectPicker.reloadBandwidthChoices()
 	}
 	a.connectPicker.onPopOut = a.showTNCMonitorPopout
 	return a.connectPicker
@@ -754,6 +756,10 @@ func (a *App) runRadioConnect(picker *ardopConnectDialog) {
 	}
 	target, err := picker.target()
 	if err != nil {
+		a.errorBox("Connect", err.Error())
+		return
+	}
+	if err := a.saveConnectBandwidth(target); err != nil {
 		a.errorBox("Connect", err.Error())
 		return
 	}
@@ -833,6 +839,32 @@ func (a *App) runRadioConnect(picker *ardopConnectDialog) {
 	}()
 }
 
+func (a *App) saveConnectBandwidth(target ardopTarget) error {
+	next := a.cfg
+	switch target.Transport {
+	case config.TransportIonLink:
+		if target.Bandwidth != "" {
+			next.IonLinkBandwidth = target.Bandwidth
+		}
+	default:
+		if target.Bandwidth != "" {
+			next.ARDOPBandwidth = target.Bandwidth
+		}
+	}
+	next = next.Normalize()
+	if next.ARDOPBandwidth == a.cfg.ARDOPBandwidth && next.IonLinkBandwidth == a.cfg.IonLinkBandwidth {
+		return nil
+	}
+	if err := next.Save(); err != nil {
+		return err
+	}
+	a.cfg = next
+	if a.connectPicker != nil {
+		a.connectPicker.cfg = next
+	}
+	return nil
+}
+
 func (a *App) runARDOPSession(ctx context.Context, cfg config.Config, store *mailstore.Store, controller rig.Controller, target ardopTarget, dlg *sessionDialog, logf func(string)) error {
 	managed := session.ManagedARDOPFromConfig(cfg, logf)
 	managed.Enabled = true
@@ -846,7 +878,7 @@ func (a *App) runARDOPSession(ctx context.Context, cfg config.Config, store *mai
 		Addr:       cfg.ARDOPAddress,
 		MyCall:     cfg.Callsign,
 		GridSquare: cfg.GridSquare,
-		Bandwidth:  cfg.ARDOPBandwidth,
+		Bandwidth:  target.Bandwidth,
 		CWID:       cfg.ARDOPCWID,
 		Rig:        controller,
 		DialHz:     int64(target.DialKHz*1000 + 0.5),
@@ -872,7 +904,7 @@ func (a *App) runIonLinkSession(ctx context.Context, cfg config.Config, store *m
 	dialer := &session.IonLinkDialer{
 		Addr:       cfg.IonLinkAddress,
 		MyCall:     cfg.Callsign,
-		Bandwidth:  cfg.IonLinkBandwidth,
+		Bandwidth:  target.Bandwidth,
 		Managed:    cfg.IonLinkManaged,
 		BinaryPath: cfg.IonLinkPath,
 		InDev:      cfg.IonLinkInDev,

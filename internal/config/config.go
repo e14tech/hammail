@@ -185,6 +185,7 @@ func Default() (Config, error) {
 		GardopTXDelayMs:  DefaultGardopTXDelayMs,
 		IonLinkAddress:   DefaultIonLinkAddress,
 		IonLinkBandwidth: DefaultIonLinkBandwidth,
+		IonLinkManaged:   true,
 		IonLinkPath:      DefaultIonLinkPath,
 		RigMode:          RigModeNone,
 		RigctldPath:      DefaultRigctldPath,
@@ -218,6 +219,9 @@ func LoadFrom(path string) (Config, error) {
 		}
 		return Config{}, fmt.Errorf("read config: %w", err)
 	}
+	// Existing files were written when IonLink auto-launch defaulted off, and
+	// Save omitted a false value. Keep that off unless the file turned it on.
+	cfg.IonLinkManaged = false
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return Config{}, fmt.Errorf("parse config: %w", err)
 	}
@@ -337,7 +341,112 @@ func (c Config) Normalize() Config {
 	if c.PropEngine == "" {
 		c.PropEngine = PropEngineBuiltin
 	}
+	c = c.migrateGardopRig()
+	c = c.migrateRadioAudio()
 	return c
+}
+
+// ApplySettingsWindow copies the fields still shown in Settings onto a loaded
+// config. Hidden transport keys already in the file are preserved.
+func ApplySettingsWindow(saved, window Config) Config {
+	saved = saved.Normalize()
+	window = window.Normalize()
+	saved.Callsign = window.Callsign
+	saved.Password = window.Password
+	saved.GridSquare = window.GridSquare
+	saved.MailboxDir = window.MailboxDir
+	saved.TelnetAddress = window.TelnetAddress
+	saved.GardopRXDevice = window.GardopRXDevice
+	saved.GardopTXDevice = window.GardopTXDevice
+	saved.IonLinkInDev = window.IonLinkInDev
+	saved.IonLinkOutDev = window.IonLinkOutDev
+	saved.RigMode = window.RigMode
+	saved.RigAddress = window.RigAddress
+	saved.RigPTT = window.RigPTT
+	saved.RigctldPath = window.RigctldPath
+	saved.RigModel = window.RigModel
+	saved.RigDevice = window.RigDevice
+	saved.RigBaud = window.RigBaud
+	saved.RigPTTMethod = window.RigPTTMethod
+	saved.RigPTTPort = window.RigPTTPort
+	saved.RigctldPort = window.RigctldPort
+	saved.RigctldArgs = window.RigctldArgs
+	saved.PropEngine = window.PropEngine
+	return saved.Normalize()
+}
+
+func (c Config) migrateGardopRig() Config {
+	rig := normalizeGardopRig(c.GardopRig)
+	if rig == "" || rig == DefaultGardopRig {
+		return c
+	}
+	if c.RigMode == RigModeNone {
+		switch rig {
+		case "rigctld":
+			c.RigMode = RigModeRigctld
+			if addr := strings.TrimSpace(c.GardopRigAddr); addr != "" {
+				c.RigAddress = addr
+			} else {
+				c.RigAddress = DefaultRigctldAddress
+			}
+		case "flrig", "xmlrpc":
+			c.RigMode = RigModeXMLRPC
+			if addr := xmlrpcAddressFromGardop(c.GardopRigAddr); addr != "" {
+				c.RigAddress = addr
+			} else {
+				c.RigAddress = DefaultXMLRPCAddress
+			}
+		}
+	}
+	// Old configs keyed the radio from gardop --rig. Rig Control is now the
+	// only keying path, so turn PTT via rig on and stop launching gardop
+	// with its own rig flags.
+	c.RigPTT = true
+	c.GardopRig = DefaultGardopRig
+	c.GardopRigAddr = ""
+	return c
+}
+
+func xmlrpcAddressFromGardop(addr string) string {
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		return ""
+	}
+	if strings.Contains(addr, "://") {
+		return addr
+	}
+	return "http://" + addr
+}
+
+func (c Config) migrateRadioAudio() Config {
+	c.GardopRXDevice, c.IonLinkInDev = shareAudioDevice(c.GardopRXDevice, c.IonLinkInDev)
+	c.GardopTXDevice, c.IonLinkOutDev = shareAudioDevice(c.GardopTXDevice, c.IonLinkOutDev)
+	return c
+}
+
+func shareAudioDevice(gardop, ionlink string) (string, string) {
+	gardop = normalizeAudioDevice(gardop)
+	ionlink = normalizeAudioDevice(ionlink)
+	switch {
+	case gardop != "" && ionlink == "":
+		return gardop, gardop
+	case ionlink != "" && gardop == "":
+		return ionlink, ionlink
+	default:
+		return gardop, ionlink
+	}
+}
+
+// RadioAudioSplit reports whether saved gardop and IonLink devices disagree.
+func (c Config) RadioAudioSplit() bool {
+	c = c.Normalize()
+	return audioDevicesDiffer(c.GardopRXDevice, c.IonLinkInDev) || audioDevicesDiffer(c.GardopTXDevice, c.IonLinkOutDev)
+}
+
+func audioDevicesDiffer(a, b string) bool {
+	a = normalizeAudioDevice(a)
+	b = normalizeAudioDevice(b)
+	return a != "" && b != "" && !strings.EqualFold(a, b)
 }
 
 func normalizePropEngine(engine string) string {

@@ -31,30 +31,17 @@ type settingsDialog struct {
 	mailbox  *qt.QLineEdit
 	telnet   *qt.QLineEdit
 
-	ardopAddr *qt.QLineEdit
-	ardopBW   *qt.QComboBox
-	ardopCWID *qt.QCheckBox
+	saved config.Config
 
-	gardopPath       *qt.QLineEdit
-	gardopAudio      *qt.QComboBox
-	gardopRX         *qt.QComboBox
-	gardopTX         *qt.QComboBox
-	gardopRig        *qt.QComboBox
-	gardopRigAddr    *qt.QLineEdit
-	gardopDelay      *qt.QLineEdit
-	gardopStatusAddr *qt.QLineEdit
-	gardopCapture    []audio.Device
-	gardopPlayback   []audio.Device
-
-	ionAddr     *qt.QLineEdit
-	ionBW       *qt.QComboBox
-	ionManaged  *qt.QCheckBox
-	ionPath     *qt.QLineEdit
-	ionRX       *qt.QComboBox
-	ionTX       *qt.QComboBox
-	ionFlags    *qt.QLineEdit
-	ionCapture  []audio.Device
-	ionPlayback []audio.Device
+	gardopRX       *qt.QComboBox
+	gardopTX       *qt.QComboBox
+	gardopCapture  []audio.Device
+	gardopPlayback []audio.Device
+	ionRX          *qt.QComboBox
+	ionTX          *qt.QComboBox
+	ionCapture     []audio.Device
+	ionPlayback    []audio.Device
+	audioNote      *qt.QLabel
 
 	rigMode      *qt.QComboBox
 	rigAddr      *qt.QLineEdit
@@ -84,6 +71,7 @@ func newSettingsDialog(parent *qt.QWidget, cfg config.Config, onInitialize func(
 	cfg = cfg.Normalize()
 	d := &settingsDialog{
 		dialog:       qt.NewQDialog(parent),
+		saved:        cfg,
 		onInitialize: onInitialize,
 	}
 	d.dialog.SetWindowTitle("Settings")
@@ -130,99 +118,44 @@ func newSettingsDialog(parent *qt.QWidget, cfg config.Config, onInitialize func(
 	form.AddRow3("Mailbox Directory", mboxRow)
 	form.AddRow3("Telnet Address", d.telnet.QWidget)
 
-	ardopBox := qt.NewQGroupBox3("ARDOP / gardop")
-	ardopForm := qt.NewQFormLayout2()
-	ardopBox.QWidget.SetLayout(ardopForm.QLayout)
-	d.ardopAddr = qt.NewQLineEdit3(cfg.ARDOPAddress)
-	d.ardopAddr.SetPlaceholderText(config.DefaultARDOPAddress)
-	d.ardopBW = qt.NewQComboBox2()
-	d.ardopBW.AddItems(config.ARDOPBandwidths)
-	d.ardopBW.SetCurrentText(cfg.ARDOPBandwidth)
-	d.ardopCWID = qt.NewQCheckBox3("Send CW ID")
-	d.ardopCWID.SetChecked(cfg.ARDOPCWID)
-	ardopForm.AddRow3("TNC Address", d.ardopAddr.QWidget)
-	ardopForm.AddRow3("ARQ Bandwidth", d.ardopBW.QWidget)
-	ardopForm.AddRow3("CW ID", d.ardopCWID.QWidget)
-	innerLayout.AddWidget(ardopBox.QWidget)
-
-	gardopBox := qt.NewQGroupBox3("gardop companion TNC")
-	gardopForm := qt.NewQFormLayout2()
-	gardopBox.QWidget.SetLayout(gardopForm.QLayout)
-	d.gardopPath = qt.NewQLineEdit3(cfg.GardopPath)
-	d.gardopPath.SetPlaceholderText("companion gardop next to hammail, then PATH")
-	d.gardopAudio = qt.NewQComboBox2()
-	d.gardopAudio.AddItems(config.GardopAudioBackends)
-	d.gardopAudio.SetCurrentText(cfg.GardopAudio)
+	audioBox := qt.NewQGroupBox3("Radio Audio")
+	audioForm := qt.NewQFormLayout2()
+	audioBox.QWidget.SetLayout(audioForm.QLayout)
 	d.gardopRX = newAudioCombo()
 	d.gardopTX = newAudioCombo()
+	d.ionRX = newAudioCombo()
+	d.ionTX = newAudioCombo()
 	gardopRefreshIn := qt.NewQPushButton3("Refresh")
 	gardopRefreshOut := qt.NewQPushButton3("Refresh")
-	gardopRXRow := audioDeviceRow(d.gardopRX, gardopRefreshIn)
-	gardopTXRow := audioDeviceRow(d.gardopTX, gardopRefreshOut)
-	d.gardopRig = qt.NewQComboBox2()
-	d.gardopRig.AddItems(config.GardopRigModes)
-	d.gardopRig.SetCurrentText(cfg.GardopRig)
-	d.gardopRigAddr = qt.NewQLineEdit3(cfg.GardopRigAddr)
-	d.gardopRigAddr.SetPlaceholderText("127.0.0.1:4532 or 127.0.0.1:12345")
-	d.gardopDelay = qt.NewQLineEdit3(strconv.Itoa(cfg.GardopTXDelayMs))
-	d.gardopStatusAddr = qt.NewQLineEdit3(cfg.GardopStatusAddr)
-	d.gardopStatusAddr.SetPlaceholderText("optional NDJSON TCP, e.g. 127.0.0.1:8517")
-	gardopForm.AddRow3("Binary Path", d.gardopPath.QWidget)
-	gardopForm.AddRow3("Audio Backend", d.gardopAudio.QWidget)
-	gardopForm.AddRow3("Audio Input", gardopRXRow)
-	gardopForm.AddRow3("Audio Output", gardopTXRow)
-	gardopForm.AddRow3("Rig", d.gardopRig.QWidget)
-	gardopForm.AddRow3("Rig Address", d.gardopRigAddr.QWidget)
-	gardopForm.AddRow3("TX Delay (ms)", d.gardopDelay.QWidget)
-	gardopForm.AddRow3("Status JSON Address", d.gardopStatusAddr.QWidget)
-	innerLayout.AddWidget(gardopBox.QWidget)
+	ionRefreshIn := qt.NewQPushButton3("Refresh")
+	ionRefreshOut := qt.NewQPushButton3("Refresh")
+	audioForm.AddRow3("gardop Audio Input", audioDeviceRow(d.gardopRX, gardopRefreshIn))
+	audioForm.AddRow3("gardop Audio Output", audioDeviceRow(d.gardopTX, gardopRefreshOut))
+	audioForm.AddRow3("IonLink Audio Input", audioDeviceRow(d.ionRX, ionRefreshIn))
+	audioForm.AddRow3("IonLink Audio Output", audioDeviceRow(d.ionTX, ionRefreshOut))
+	d.audioNote = qt.NewQLabel3("")
+	d.audioNote.SetWordWrap(true)
+	audioForm.AddRowWithWidget(d.audioNote.QWidget)
+	innerLayout.AddWidget(audioBox.QWidget)
 	d.reloadGardopAudio(cfg.GardopRXDevice, cfg.GardopTXDevice)
+	d.reloadIonLinkAudio(cfg.IonLinkInDev, cfg.IonLinkOutDev)
+	d.updateAudioNote()
 	reloadGardop := func() {
 		d.reloadGardopAudio(comboText(d.gardopRX), comboText(d.gardopTX))
+		d.updateAudioNote()
+	}
+	reloadIonLink := func() {
+		d.reloadIonLinkAudio(comboText(d.ionRX), comboText(d.ionTX))
+		d.updateAudioNote()
 	}
 	gardopRefreshIn.OnClicked(reloadGardop)
 	gardopRefreshOut.OnClicked(reloadGardop)
-	d.gardopPath.OnEditingFinished(func() {
-		d.reloadGardopAudio(comboText(d.gardopRX), comboText(d.gardopTX))
-	})
-
-	ionBox := qt.NewQGroupBox3("IonLink TNC")
-	ionForm := qt.NewQFormLayout2()
-	ionBox.QWidget.SetLayout(ionForm.QLayout)
-	d.ionAddr = qt.NewQLineEdit3(cfg.IonLinkAddress)
-	d.ionAddr.SetPlaceholderText(config.DefaultIonLinkAddress)
-	d.ionBW = qt.NewQComboBox2()
-	d.ionBW.AddItems(config.IonLinkBandwidths)
-	d.ionBW.SetCurrentText(cfg.IonLinkBandwidth)
-	d.ionManaged = qt.NewQCheckBox3("Auto-launch local ionlink")
-	d.ionManaged.SetChecked(cfg.IonLinkManaged)
-	d.ionPath = qt.NewQLineEdit3(cfg.IonLinkPath)
-	d.ionPath.SetPlaceholderText(config.DefaultIonLinkPath)
-	d.ionRX = newAudioCombo()
-	d.ionTX = newAudioCombo()
-	ionRefreshIn := qt.NewQPushButton3("Refresh")
-	ionRefreshOut := qt.NewQPushButton3("Refresh")
-	ionRXRow := audioDeviceRow(d.ionRX, ionRefreshIn)
-	ionTXRow := audioDeviceRow(d.ionTX, ionRefreshOut)
-	d.ionFlags = qt.NewQLineEdit3(cfg.IonLinkFlags)
-	d.ionFlags.SetPlaceholderText("Extra ionlink flags")
-	ionForm.AddRow3("TNC Address", d.ionAddr.QWidget)
-	ionForm.AddRow3("Bandwidth (Hz)", d.ionBW.QWidget)
-	ionForm.AddRow3("Managed", d.ionManaged.QWidget)
-	ionForm.AddRow3("Binary Path", d.ionPath.QWidget)
-	ionForm.AddRow3("Audio Input", ionRXRow)
-	ionForm.AddRow3("Audio Output", ionTXRow)
-	ionForm.AddRow3("Extra Flags", d.ionFlags.QWidget)
-	innerLayout.AddWidget(ionBox.QWidget)
-	d.reloadIonLinkAudio(cfg.IonLinkInDev, cfg.IonLinkOutDev)
-	reloadIonLink := func() {
-		d.reloadIonLinkAudio(comboText(d.ionRX), comboText(d.ionTX))
-	}
 	ionRefreshIn.OnClicked(reloadIonLink)
 	ionRefreshOut.OnClicked(reloadIonLink)
-	d.ionPath.OnEditingFinished(func() {
-		d.reloadIonLinkAudio(comboText(d.ionRX), comboText(d.ionTX))
-	})
+	d.gardopRX.OnCurrentTextChanged(func(string) { d.updateAudioNote() })
+	d.gardopTX.OnCurrentTextChanged(func(string) { d.updateAudioNote() })
+	d.ionRX.OnCurrentTextChanged(func(string) { d.updateAudioNote() })
+	d.ionTX.OnCurrentTextChanged(func(string) { d.updateAudioNote() })
 
 	d.buildRigControls(innerLayout, cfg)
 
@@ -487,7 +420,6 @@ func (d *settingsDialog) Exec() int {
 
 func (d *settingsDialog) config() config.Config {
 	mode := rigModeFromLabel(d.rigMode.CurrentText())
-	delay, _ := strconv.Atoi(strings.TrimSpace(d.gardopDelay.Text()))
 	modelID, _ := strconv.Atoi(strings.TrimSpace(d.rigModelID.Text()))
 	if modelID <= 0 {
 		modelID = parseRigModelID(d.rigModel.CurrentText())
@@ -500,43 +432,30 @@ func (d *settingsDialog) config() config.Config {
 		}
 		addr = config.ManagedRigctldAddress(port)
 	}
-	return config.Config{
-		Callsign:         d.call.Text(),
-		Password:         d.password.Text(),
-		GridSquare:       d.grid.Text(),
-		MailboxDir:       d.mailbox.Text(),
-		TelnetAddress:    d.telnet.Text(),
-		ARDOPAddress:     d.ardopAddr.Text(),
-		ARDOPBandwidth:   d.ardopBW.CurrentText(),
-		ARDOPCWID:        d.ardopCWID.IsChecked(),
-		GardopPath:       d.gardopPath.Text(),
-		GardopAudio:      d.gardopAudio.CurrentText(),
-		GardopRXDevice:   audio.ConfigValue(comboText(d.gardopRX), d.gardopCapture),
-		GardopTXDevice:   audio.ConfigValue(comboText(d.gardopTX), d.gardopPlayback),
-		GardopRig:        d.gardopRig.CurrentText(),
-		GardopRigAddr:    d.gardopRigAddr.Text(),
-		GardopTXDelayMs:  delay,
-		GardopStatusAddr: d.gardopStatusAddr.Text(),
-		IonLinkAddress:   d.ionAddr.Text(),
-		IonLinkBandwidth: d.ionBW.CurrentText(),
-		IonLinkManaged:   d.ionManaged.IsChecked(),
-		IonLinkPath:      d.ionPath.Text(),
-		IonLinkInDev:     audio.ConfigValue(comboText(d.ionRX), d.ionCapture),
-		IonLinkOutDev:    audio.ConfigValue(comboText(d.ionTX), d.ionPlayback),
-		IonLinkFlags:     d.ionFlags.Text(),
-		RigMode:          mode,
-		RigAddress:       addr,
-		RigPTT:           d.rigPTT.IsChecked(),
-		RigctldPath:      d.rigctldPath.Text(),
-		RigModel:         modelID,
-		RigDevice:        comboText(d.rigDevice),
-		RigBaud:          comboText(d.rigBaud),
-		RigPTTMethod:     config.RigPTTMethodFromLabel(d.rigPTTMethod.CurrentText()),
-		RigPTTPort:       d.rigPTTPort.Text(),
-		RigctldPort:      port,
-		RigctldArgs:      d.rigctldArgs.Text(),
-		PropEngine:       propEngineFromLabel(d.propEngine.CurrentText()),
-	}.Normalize()
+	window := config.Config{
+		Callsign:       d.call.Text(),
+		Password:       d.password.Text(),
+		GridSquare:     d.grid.Text(),
+		MailboxDir:     d.mailbox.Text(),
+		TelnetAddress:  d.telnet.Text(),
+		GardopRXDevice: audio.ConfigValue(comboText(d.gardopRX), d.gardopCapture),
+		GardopTXDevice: audio.ConfigValue(comboText(d.gardopTX), d.gardopPlayback),
+		IonLinkInDev:   audio.ConfigValue(comboText(d.ionRX), d.ionCapture),
+		IonLinkOutDev:  audio.ConfigValue(comboText(d.ionTX), d.ionPlayback),
+		RigMode:        mode,
+		RigAddress:     addr,
+		RigPTT:         d.rigPTT.IsChecked(),
+		RigctldPath:    d.rigctldPath.Text(),
+		RigModel:       modelID,
+		RigDevice:      comboText(d.rigDevice),
+		RigBaud:        comboText(d.rigBaud),
+		RigPTTMethod:   config.RigPTTMethodFromLabel(d.rigPTTMethod.CurrentText()),
+		RigPTTPort:     d.rigPTTPort.Text(),
+		RigctldPort:    port,
+		RigctldArgs:    d.rigctldArgs.Text(),
+		PropEngine:     propEngineFromLabel(d.propEngine.CurrentText()),
+	}
+	return config.ApplySettingsWindow(d.saved, window)
 }
 
 func newAudioCombo() *qt.QComboBox {
@@ -559,8 +478,25 @@ func audioDeviceRow(box *qt.QComboBox, refresh *qt.QPushButton) *qt.QWidget {
 	return row
 }
 
+func (d *settingsDialog) updateAudioNote() {
+	if d.audioNote == nil {
+		return
+	}
+	next := config.Config{
+		GardopRXDevice: audio.ConfigValue(comboText(d.gardopRX), d.gardopCapture),
+		GardopTXDevice: audio.ConfigValue(comboText(d.gardopTX), d.gardopPlayback),
+		IonLinkInDev:   audio.ConfigValue(comboText(d.ionRX), d.ionCapture),
+		IonLinkOutDev:  audio.ConfigValue(comboText(d.ionTX), d.ionPlayback),
+	}
+	if next.RadioAudioSplit() {
+		d.audioNote.SetText("Saved gardop and IonLink devices differ. HamMail keeps both until you choose matching devices here.")
+		return
+	}
+	d.audioNote.SetText("gardop and IonLink each keep their own device list because a shared name is not unique when two sound cards report the same name.")
+}
+
 func (d *settingsDialog) reloadGardopAudio(rx, tx string) {
-	path := strings.TrimSpace(d.gardopPath.Text())
+	path := strings.TrimSpace(d.saved.GardopPath)
 	if path == "" {
 		path = config.DefaultGardopPath
 	}
@@ -575,9 +511,12 @@ func (d *settingsDialog) reloadGardopAudio(rx, tx string) {
 }
 
 func (d *settingsDialog) reloadIonLinkAudio(rx, tx string) {
-	path := strings.TrimSpace(d.ionPath.Text())
+	path := strings.TrimSpace(d.saved.IonLinkPath)
 	if path == "" {
 		path = config.DefaultIonLinkPath
+	}
+	if resolved, err := tnc.DiscoverIonLink(path, ""); err == nil && resolved != "" {
+		path = resolved
 	}
 	cat := audio.List(audio.ListOptions{Modem: audio.ModemIonLink, Binary: path})
 	d.ionCapture = cat.Capture

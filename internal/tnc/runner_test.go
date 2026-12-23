@@ -62,6 +62,30 @@ func TestGardopArgsStatusFlags(t *testing.T) {
 	}
 }
 
+func TestGardopArgsFromMigratedConfigUsesRigNone(t *testing.T) {
+	args := GardopArgs(GardopConfig{
+		Call:      "N0CALL",
+		Grid:      "EM12",
+		Rig:       "none",
+		TXDelayMs: 100,
+	})
+	got := strings.Join(args, " ")
+	if !strings.Contains(got, "--rig none") || strings.Contains(got, "--rig-addr") {
+		t.Fatalf("migrated GardopArgs = %s", got)
+	}
+}
+
+func TestIonLinkArgsOpenLiveAudioWithoutExtraFlag(t *testing.T) {
+	args := IonLinkArgs(IonLinkConfig{Call: "N0CALL", InDev: "USB", OutDev: "USB"})
+	got := strings.Join(args, " ")
+	if strings.Contains(got, "--audio") {
+		t.Fatalf("ionlink launch should use default live audio, got %s", got)
+	}
+	if !strings.Contains(got, "--in-dev USB") || !strings.Contains(got, "--out-dev USB") {
+		t.Fatalf("ionlink audio args = %s", got)
+	}
+}
+
 func TestIonLinkArgs(t *testing.T) {
 	args := IonLinkArgs(IonLinkConfig{
 		Port:      8300,

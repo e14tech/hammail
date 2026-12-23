@@ -54,6 +54,9 @@ func (m *ManagedARDOP) Start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if _, err := tnc.LookPath(path); err != nil {
+		return fmt.Errorf("gardop binary not found next to hammail or on PATH")
+	}
 	grid := strings.ToUpper(strings.TrimSpace(m.Grid))
 	if grid == "" {
 		grid = "AA00"
@@ -185,8 +188,8 @@ func ManagedARDOPFromConfig(cfg config.Config, onLog func(string)) *ManagedARDOP
 		Audio:      cfg.GardopAudio,
 		RXDevice:   cfg.GardopRXDevice,
 		TXDevice:   cfg.GardopTXDevice,
-		Rig:        cfg.GardopRig,
-		RigAddr:    cfg.GardopRigAddr,
+		Rig:        tnc.GardopRigNone,
+		RigAddr:    "",
 		TXDelayMs:  cfg.GardopTXDelayMs,
 		StatusAddr: cfg.GardopStatusAddr,
 		OnLog:      onLog,
@@ -216,11 +219,7 @@ func resolveGardopPath(configured string) (string, error) {
 	exe, _ := os.Executable()
 	path, err := tnc.DiscoverGardop(configured, exe)
 	if err != nil {
-		configured = strings.TrimSpace(configured)
-		if configured == "" {
-			configured = tnc.DefaultGardopPath
-		}
-		return configured, nil
+		return "", fmt.Errorf("gardop binary not found next to hammail or on PATH")
 	}
 	return path, nil
 }
