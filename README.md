@@ -46,9 +46,11 @@ make bundle
 ./scripts/bundle-release.sh
 ```
 
-`make gardop` clones [`e14tech/gardop`](https://github.com/e14tech/gardop) `v0.4.0` when a sibling checkout is not present, then writes `dist/gardop` next to `dist/hammail`. Keep both files in the same directory so HamMail can find the companion TNC.
+`make gardop` clones [`e14tech/gardop`](https://github.com/e14tech/gardop) at commit `b70368cee5ed66edf10302acb961d4f0062f87e2b742d456a8151c5f85eaa6f5` when a sibling checkout is not present, then writes `dist/gardop` next to `dist/hammail`. Keep both files in the same directory so HamMail can find the companion TNC.
 
-The About dialog, `--version`, Winlink session identification, and HTTP User-Agent strings all use the same version helper. A local `go build` from a checkout reports `0.6.0`. Tagged module builds use `runtime/debug.ReadBuildInfo()`. Release builds can stamp a version with:
+The archive `hammail-<version>-companion.tar.gz` contains `hammail`, `gardop`, `LICENSE`, `THIRD_PARTY_LICENSES`, `LICENSE.gardop`, and `THIRD_PARTY_LICENSES.gardop` in the archive root. Both `make bundle` and `scripts/bundle-release.sh` require the built gardop `LICENSE` to match `LICENSE.gardop`. They ship `THIRD_PARTY_LICENSES.gardop` from the source tree that was built. If that file differs from the repo copy, a default clone fails, while `GARDOP_SRC` or a sibling checkout warns and still ships the source-tree file. The bundle does not ship IonLink.
+
+The About dialog, `--version`, Winlink session identification, and HTTP User-Agent strings all use the same version helper. `hammail --version` keeps its first line as `hammail <version>`, then prints the copyright, `License: BSD-3-Clause`, and a short Built with table of Go, the go.mod modules, and Qt 6. `hammail --licenses` prints the complete table and the full license texts. Help → About HamMail shows the HamMail credit and a short list of main components, with tabs for gardop (shipped in the bundle) and IonLink (installed separately). **Show all components** reveals the complete list, and selecting a component shows its license text. A local `go build` from a checkout reports `0.6.0`. Tagged module builds use `runtime/debug.ReadBuildInfo()`. Release builds can stamp a version with:
 
 ```bash
 go build -ldflags "-X github.com/e14tech/hammail/internal/version.buildVersion=0.6.0" -o hammail ./cmd/hammail
@@ -57,7 +59,7 @@ go build -ldflags "-X github.com/e14tech/hammail/internal/version.buildVersion=0
 Pure-Go packages can be tested without Qt:
 
 ```bash
-go test -race ./internal/audio/... ./internal/config/... ./internal/mailstore/... ./internal/session/... ./internal/rig/... ./internal/rmslist/... ./internal/prop/... ./internal/ionlink/... ./internal/tnc/... ./internal/telemetry/... ./internal/version/...
+go test -race ./internal/audio/... ./internal/config/... ./internal/licenses/... ./internal/mailstore/... ./internal/session/... ./internal/rig/... ./internal/rmslist/... ./internal/prop/... ./internal/ionlink/... ./internal/tnc/... ./internal/telemetry/... ./internal/version/...
 ```
 
 ### Linux
@@ -291,5 +293,7 @@ mailbox/
 ## License
 
 BSD 3-Clause. See [LICENSE](LICENSE).
+
+Third-party components compiled into HamMail or shipped in the release bundle are listed in [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES).
 
 Copyright 2026 Josh Ernzen / e14tech.

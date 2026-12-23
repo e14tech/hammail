@@ -18,7 +18,6 @@ import (
 	"github.com/e14tech/hammail/internal/rig"
 	"github.com/e14tech/hammail/internal/session"
 	"github.com/e14tech/hammail/internal/telemetry"
-	"github.com/e14tech/hammail/internal/version"
 )
 
 // App is the main mailbox window and its supporting dialogs.
@@ -266,8 +265,7 @@ func (a *App) buildMenus() {
 	about := helpMenu.QWidget.AddActionWithText("&About HamMail")
 	about.SetMenuRole(qt.QAction__AboutRole)
 	about.OnTriggered(func() {
-		qt.QMessageBox_Information(a.window.QWidget, "About HamMail",
-			"HamMail "+version.String()+"\nNative Winlink mailbox\nTelnet CMS, ARDOP/gardop, IonLink, and HF path estimates\nPure Go + Qt 6 + wl2k-go")
+		showAbout(a.window.QWidget)
 	})
 
 	a.window.SetMenuBar(bar)

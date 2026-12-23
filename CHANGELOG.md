@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `THIRD_PARTY_LICENSES` and include `LICENSE`, `THIRD_PARTY_LICENSES`, `LICENSE.gardop`, and `THIRD_PARTY_LICENSES.gardop` in the companion release bundle.
+- Print a short Built with table from `hammail --version`, add `hammail --licenses` for the complete table and full texts, and replace Help → About HamMail with a resizable window that shows a short component list, a **Show all components** checkbox, the selected license text, gardop and IonLink tabs, and an About Qt button.
 - Replace gardop RX/TX device text fields with **Audio Input** and **Audio Output** dropdowns, plus **Refresh**, for both gardop and IonLink. Device lists come from the companion modem `--list-audio` output when available.
 - Store stable audio device names in config instead of fragile malgo integer indexes. Existing integer indexes and `default` remain loadable. At launch, names are passed to gardop and ionlink; a legacy integer is mapped to the current live device name so USB reordering or a reboot does not silently select the wrong sound card.
 
