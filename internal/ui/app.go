@@ -696,20 +696,11 @@ func (a *App) connectTelnet() {
 	cfg := a.cfg
 	store := a.store
 	go func() {
-		_, err := session.Run(ctx, session.Options{
-			Callsign:   cfg.Callsign,
-			Password:   cfg.Password,
-			GridSquare: cfg.GridSquare,
-			Mailbox:    store,
-			Dialer:     session.TelnetDialer{},
-			Address:    cfg.CMSAddress(),
-			Master:     true,
-			OnEvent: func(ev session.Event) {
-				mainthread.Start(func() {
-					dlg.apply(ev)
-				})
-			},
-		})
+		_, err := session.Run(ctx, session.TelnetConnectOptions(cfg, store, func(ev session.Event) {
+			mainthread.Start(func() {
+				dlg.apply(ev)
+			})
+		}))
 		mainthread.Start(func() {
 			a.sessionMu.Lock()
 			a.sessionCancel = nil
@@ -869,21 +860,11 @@ func (a *App) runARDOPSession(ctx context.Context, cfg config.Config, store *mai
 	a.managedStop = func() { _ = dialer.Close() }
 	a.sessionMu.Unlock()
 
-	_, err := session.Run(ctx, session.Options{
-		Callsign:   cfg.Callsign,
-		Password:   cfg.Password,
-		GridSquare: cfg.GridSquare,
-		Mailbox:    store,
-		Dialer:     dialer,
-		Address:    cfg.ARDOPAddress,
-		TargetCall: target.Callsign,
-		Master:     true,
-		OnEvent: func(ev session.Event) {
-			mainthread.Start(func() {
-				dlg.apply(ev)
-			})
-		},
-	})
+	_, err := session.Run(ctx, session.ARDOPConnectOptions(cfg, store, dialer, target.Callsign, func(ev session.Event) {
+		mainthread.Start(func() {
+			dlg.apply(ev)
+		})
+	}))
 	return err
 }
 
@@ -914,21 +895,11 @@ func (a *App) runIonLinkSession(ctx context.Context, cfg config.Config, store *m
 	a.managedStop = func() { _ = dialer.Close() }
 	a.sessionMu.Unlock()
 
-	_, err := session.Run(ctx, session.Options{
-		Callsign:   cfg.Callsign,
-		Password:   cfg.Password,
-		GridSquare: cfg.GridSquare,
-		Mailbox:    store,
-		Dialer:     dialer,
-		Address:    cfg.IonLinkAddress,
-		TargetCall: target.Callsign,
-		Master:     true,
-		OnEvent: func(ev session.Event) {
-			mainthread.Start(func() {
-				dlg.apply(ev)
-			})
-		},
-	})
+	_, err := session.Run(ctx, session.IonLinkConnectOptions(cfg, store, dialer, target.Callsign, func(ev session.Event) {
+		mainthread.Start(func() {
+			dlg.apply(ev)
+		})
+	}))
 	return err
 }
 
