@@ -24,6 +24,11 @@ var GoMod string
 //go:embed LICENSE.gardop
 var GardopLicense string
 
+// GardopThirdPartyLicenses is gardop's third-party notice file.
+//
+//go:embed THIRD_PARTY_LICENSES.gardop
+var GardopThirdPartyLicenses string
+
 // IonLinkLicense is IonLink's BSD-3-Clause license from ionlink main.
 //
 //go:embed LICENSE.ionlink

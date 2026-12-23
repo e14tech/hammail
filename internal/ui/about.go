@@ -38,10 +38,14 @@ func showAbout(parent *qt.QWidget) {
 		qtVersion = v.ToString()
 	}
 
+	hammailAll := licenses.AboutComponents(version.String(), qtVersion)
+	gardopAll := licenses.GardopAboutComponents()
+	ionlinkAll := licenses.IonLinkAboutComponents()
+
 	tabs := qt.NewQTabWidget(dlg.QWidget)
-	tabs.AddTab(aboutTab(licenses.AboutComponents(version.String(), qtVersion), ""), "HamMail")
-	tabs.AddTab(aboutTab(licenses.GardopAboutComponents(), "gardop is shipped in the HamMail bundle."), "gardop")
-	tabs.AddTab(aboutTab(licenses.IonLinkAboutComponents(), "IonLink is installed separately and is not shipped in the HamMail bundle."), "IonLink")
+	tabs.AddTab(aboutTab(hammailAll, licenses.ShortAboutComponents(hammailAll, licenses.HamMailShortNames()...), ""), "HamMail")
+	tabs.AddTab(aboutTab(gardopAll, licenses.ShortAboutComponents(gardopAll, licenses.GardopShortNames()...), "gardop is shipped in the HamMail bundle."), "gardop")
+	tabs.AddTab(aboutTab(ionlinkAll, licenses.ShortAboutComponents(ionlinkAll, licenses.IonLinkShortNames()...), "IonLink is installed separately and is not shipped in the HamMail bundle."), "IonLink")
 	layout.AddWidget(tabs.QWidget)
 
 	btnRow := qt.NewQHBoxLayout2()
@@ -58,7 +62,7 @@ func showAbout(parent *qt.QWidget) {
 	dlg.Exec()
 }
 
-func aboutTab(comps []licenses.Component, note string) *qt.QWidget {
+func aboutTab(all, short []licenses.Component, note string) *qt.QWidget {
 	page := qt.NewQWidget2()
 	layout := qt.NewQVBoxLayout(page)
 	page.SetLayout(layout.QLayout)
@@ -71,11 +75,13 @@ func aboutTab(comps []licenses.Component, note string) *qt.QWidget {
 		layout.AddWidget(label.QWidget)
 	}
 
+	showAll := qt.NewQCheckBox3("Show all components")
+	layout.AddWidget(showAll.QWidget)
+
 	split := qt.NewQSplitter3(qt.Horizontal)
 	table := qt.NewQTableWidget(split.QWidget)
 	table.SetColumnCount(3)
 	table.SetHorizontalHeaderLabels([]string{"Component", "Version", "License"})
-	table.SetRowCount(len(comps))
 	table.SetSelectionBehavior(qt.QAbstractItemView__SelectRows)
 	table.SetSelectionMode(qt.QAbstractItemView__SingleSelection)
 	table.SetEditTriggers(qt.QAbstractItemView__NoEditTriggers)
@@ -87,15 +93,6 @@ func aboutTab(comps []licenses.Component, note string) *qt.QWidget {
 	table.SetTextElideMode(qt.ElideNone)
 	table.SetWordWrap(false)
 	table.SetMinimumWidth(560)
-	for i, c := range comps {
-		table.SetItem(i, 0, qt.NewQTableWidgetItem2(c.Name))
-		table.SetItem(i, 1, qt.NewQTableWidgetItem2(c.Version))
-		table.SetItem(i, 2, qt.NewQTableWidgetItem2(c.License))
-	}
-	table.ResizeColumnsToContents()
-	if table.ColumnWidth(1) < 220 {
-		table.SetColumnWidth(1, 220)
-	}
 
 	view := qt.NewQTextEdit(split.QWidget)
 	view.SetReadOnly(true)
@@ -103,18 +100,49 @@ func aboutTab(comps []licenses.Component, note string) *qt.QWidget {
 	view.SetLineWrapMode(qt.QTextEdit__WidgetWidth)
 	view.SetTextInteractionFlags(qt.TextSelectableByMouse | qt.TextSelectableByKeyboard)
 
-	show := func(row int) {
+	comps := short
+	fill := func(keep string) {
+		if showAll.IsChecked() {
+			comps = all
+		} else {
+			comps = short
+		}
+		table.SetRowCount(len(comps))
+		selected := 0
+		for i, c := range comps {
+			table.SetItem(i, 0, qt.NewQTableWidgetItem2(c.Name))
+			table.SetItem(i, 1, qt.NewQTableWidgetItem2(c.Version))
+			table.SetItem(i, 2, qt.NewQTableWidgetItem2(c.License))
+			if c.Name == keep {
+				selected = i
+			}
+		}
+		table.ResizeColumnsToContents()
+		if table.ColumnWidth(1) < 220 {
+			table.SetColumnWidth(1, 220)
+		}
+		if len(comps) == 0 {
+			view.SetPlainText("")
+			return
+		}
+		table.SelectRow(selected)
+		view.SetPlainText(licenses.ComponentText(comps[selected]))
+	}
+	table.OnCurrentCellChanged(func(row, _, _, _ int) {
 		if row < 0 || row >= len(comps) {
 			view.SetPlainText("")
 			return
 		}
 		view.SetPlainText(licenses.ComponentText(comps[row]))
-	}
-	table.OnCurrentCellChanged(func(row, _, _, _ int) { show(row) })
-	if len(comps) > 0 {
-		table.SelectRow(0)
-		show(0)
-	}
+	})
+	showAll.OnToggled(func(checked bool) {
+		keep := ""
+		if row := table.CurrentRow(); row >= 0 && row < len(comps) {
+			keep = comps[row].Name
+		}
+		fill(keep)
+	})
+	fill("")
 
 	split.AddWidget(table.QWidget)
 	split.AddWidget(view.QWidget)

@@ -8,7 +8,9 @@ VERSION="${VERSION:-0.6.0}"
 DIST="${DIST:-$ROOT/dist}"
 GARDOP_REPO="${GARDOP_REPO:-https://github.com/e14tech/gardop.git}"
 GARDOP_REF="${GARDOP_REF:-b70368cee5ed66edf10302acb961d4f0062f87e2b742d456a8151c5f85eaa6f5}"
+GARDOP_SRC_SET="${GARDOP_SRC:-}"
 GARDOP_SRC="${GARDOP_SRC:-}"
+FROM_TREE=0
 
 HAMMAIL_BIN="hammail"
 GARDOP_BIN="gardop"
@@ -24,8 +26,11 @@ mkdir -p "$DIST"
 echo "building ${HAMMAIL_BIN} ${VERSION}"
 (cd "$ROOT" && go build -ldflags "$LDFLAGS" -o "$DIST/$HAMMAIL_BIN" ./cmd/hammail)
 
-if [[ -z "$GARDOP_SRC" && -d "$ROOT/../gardop" ]]; then
+if [[ -n "$GARDOP_SRC_SET" ]]; then
+  FROM_TREE=1
+elif [[ -z "$GARDOP_SRC" && -d "$ROOT/../gardop" ]]; then
   GARDOP_SRC="$ROOT/../gardop"
+  FROM_TREE=1
 fi
 if [[ -z "$GARDOP_SRC" ]]; then
   mkdir -p "$ROOT/.deps"
@@ -52,6 +57,14 @@ fi
 if ! cmp -s "$GARDOP_SRC/LICENSE" "$ROOT/LICENSE.gardop"; then
   echo "gardop LICENSE in ${GARDOP_SRC} does not match LICENSE.gardop" >&2
   exit 1
+fi
+if ! cmp -s "$GARDOP_SRC/THIRD_PARTY_LICENSES" "$ROOT/THIRD_PARTY_LICENSES.gardop"; then
+  if [[ "$FROM_TREE" -eq 1 ]]; then
+    echo "warning: gardop THIRD_PARTY_LICENSES in ${GARDOP_SRC} differs from THIRD_PARTY_LICENSES.gardop; shipping the source-tree file" >&2
+  else
+    echo "gardop THIRD_PARTY_LICENSES in ${GARDOP_SRC} does not match THIRD_PARTY_LICENSES.gardop" >&2
+    exit 1
+  fi
 fi
 
 cp "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_LICENSES" "$DIST/"

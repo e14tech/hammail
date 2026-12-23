@@ -14,6 +14,7 @@ func TestEmbeddedFilesMatchRepoRoot(t *testing.T) {
 	checkSame(t, "LICENSE", LicenseText())
 	checkSame(t, "go.mod", GoMod())
 	checkSame(t, "LICENSE.gardop", GardopLicenseText())
+	checkSame(t, "THIRD_PARTY_LICENSES.gardop", GardopThirdPartyText())
 	checkSame(t, "LICENSE.ionlink", IonLinkLicenseText())
 	checkSame(t, "THIRD_PARTY_LICENSES.ionlink", IonLinkThirdPartyText())
 }
@@ -183,6 +184,18 @@ func TestCompanionAboutLists(t *testing.T) {
 	if !strings.Contains(gardop[0].Body, "BSD 3-Clause License") {
 		t.Fatal("gardop row is missing gardop LICENSE text")
 	}
+	var sawARDOPCF bool
+	for _, c := range gardop {
+		if c.Name == "ardopcf" {
+			sawARDOPCF = true
+			if c.License != "MIT" || !strings.Contains(c.Body, "Copyright (c) 2014-2024 Rick Muething, John Wiseman, Peter LaRue") {
+				t.Fatal("ardopcf row is missing its MIT license text")
+			}
+		}
+	}
+	if !sawARDOPCF {
+		t.Fatal("gardop tab list is missing ardopcf")
+	}
 	ion := IonLinkAboutComponents()
 	if len(ion) < 2 || ion[0].Name != "IonLink" {
 		t.Fatalf("IonLinkAboutComponents = %v", names(ion))
@@ -193,6 +206,105 @@ func TestCompanionAboutLists(t *testing.T) {
 	if !strings.Contains(IonLinkFullText(), IonLinkLicenseText()) || !strings.Contains(IonLinkFullText(), IonLinkThirdPartyText()) {
 		t.Fatal("IonLink full text does not include both unchanged license files")
 	}
+	if !strings.Contains(GardopFullText(), GardopLicenseText()) || !strings.Contains(GardopFullText(), GardopThirdPartyText()) {
+		t.Fatal("gardop full text does not include both unchanged license files")
+	}
+}
+
+func TestParsedSectionsKeepEveryLine(t *testing.T) {
+	checkFile(t, "HamMail", Text(), parseComponents(Text()))
+	checkFile(t, "gardop", GardopThirdPartyText(), parseComponents(GardopThirdPartyText()))
+	checkFile(t, "IonLink", IonLinkThirdPartyText(), parseComponents(IonLinkThirdPartyText()))
+
+	for _, file := range []struct {
+		name string
+		text string
+	}{
+		{"HamMail", Text()},
+		{"gardop", GardopThirdPartyText()},
+		{"IonLink", IonLinkThirdPartyText()},
+	} {
+		var mini Component
+		for _, c := range parseComponents(file.text) {
+			if c.Name == "miniaudio" {
+				mini = c
+			}
+		}
+		if mini.Name == "" {
+			t.Fatalf("%s is missing miniaudio", file.name)
+		}
+		shown := ComponentText(mini)
+		for _, want := range []string{
+			"ALTERNATIVE 1 - Public Domain (www.unlicense.org)",
+			"This is free and unencumbered software released into the public domain.",
+			"ALTERNATIVE 2 - MIT No Attribution",
+			"Permission is hereby granted, free of charge, to any person obtaining a copy of",
+		} {
+			if !strings.Contains(shown, want) {
+				t.Errorf("%s miniaudio text is missing %q", file.name, want)
+			}
+		}
+		if !strings.Contains(shown, "David Reid") {
+			t.Errorf("%s miniaudio text is missing the MIT No Attribution copyright", file.name)
+		}
+		if !strings.Contains(mini.Body, "ALTERNATIVE 1") || !strings.Contains(mini.Body, "ALTERNATIVE 2") {
+			t.Errorf("%s miniaudio body is missing a license alternative", file.name)
+		}
+	}
+}
+
+func checkFile(t *testing.T, label, text string, comps []Component) {
+	t.Helper()
+	sections := splitComponentSections(text)
+	if len(sections) != len(comps) {
+		t.Fatalf("%s parsed %d components from %d sections", label, len(comps), len(sections))
+	}
+	for i, c := range comps {
+		shown := ComponentText(c) + "\n" + c.Title + "\n" + c.Name + "\n" + c.Version + "\n" + c.License + "\n" + c.Notes + "\n" + c.URL + "\n" + c.Main + "\n" + c.Source + "\n" + c.Body
+		for _, line := range strings.Split(sections[i], "\n") {
+			trim := strings.TrimSpace(line)
+			if trim == "" || isBar(line) {
+				continue
+			}
+			if !strings.Contains(shown, trim) && !strings.Contains(shown, strings.TrimSpace(strings.TrimPrefix(trim, "Notes:"))) {
+				// Header lines are stored without the field prefix.
+				field := trim
+				for _, prefix := range []string{"Name:", "Version:", "License:", "URL:", "Notes:", "Main:", "Source:"} {
+					if strings.HasPrefix(trim, prefix) {
+						field = strings.TrimSpace(strings.TrimPrefix(trim, prefix))
+						break
+					}
+				}
+				if field == "" || !strings.Contains(shown, field) {
+					t.Errorf("%s component %s lost line %q", label, c.Name, trim)
+				}
+			}
+		}
+	}
+}
+
+func splitComponentSections(text string) []string {
+	lines := strings.Split(text, "\n")
+	var sections []string
+	var cur []string
+	in := false
+	for i := 0; i < len(lines); i++ {
+		if isSectionStart(lines, i) {
+			if in {
+				sections = append(sections, strings.Join(cur, "\n"))
+			}
+			cur = nil
+			in = true
+			continue
+		}
+		if in {
+			cur = append(cur, lines[i])
+		}
+	}
+	if in {
+		sections = append(sections, strings.Join(cur, "\n"))
+	}
+	return sections
 }
 
 func names(cs []Component) []string {

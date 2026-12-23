@@ -46,13 +46,35 @@ gardop:
 	$(GO) build -C $$src -o $(abspath $(DIST)/$(GARDOP_BIN)) ./cmd/gardop
 
 bundle: hammail gardop
-	@$(resolve_gardop_src); \
-	cmp -s "$$src/LICENSE" LICENSE.gardop; \
-	cp LICENSE THIRD_PARTY_LICENSES $(DIST)/; \
-	cp LICENSE.gardop $(DIST)/LICENSE.gardop; \
-	cp "$$src/THIRD_PARTY_LICENSES" $(DIST)/THIRD_PARTY_LICENSES.gardop; \
-	tar -C $(DIST) -czf hammail-$(VERSION)-companion.tar.gz $(HAMMAIL_BIN) $(GARDOP_BIN) LICENSE THIRD_PARTY_LICENSES LICENSE.gardop THIRD_PARTY_LICENSES.gardop
-	@echo "wrote hammail-$(VERSION)-companion.tar.gz with companion $(GARDOP_BIN)"
+	@set -e; \
+	src="$(GARDOP_SRC)"; \
+	from_tree=0; \
+	if [ -z "$$src" ] && [ -d ../gardop ]; then src="../gardop"; from_tree=1; fi; \
+	if [ -n "$(GARDOP_SRC)" ]; then from_tree=1; fi; \
+	if [ -z "$$src" ]; then \
+		mkdir -p .deps; \
+		if [ ! -d .deps/gardop ]; then \
+			git clone --filter=blob:none --no-checkout $(GARDOP_REPO) .deps/gardop; \
+			git -C .deps/gardop fetch --depth 1 origin $(GARDOP_REF); \
+			git -C .deps/gardop checkout --detach FETCH_HEAD; \
+		fi; \
+		src=".deps/gardop"; \
+	fi; \
+	if [ ! -f "$$src/LICENSE" ]; then echo "gardop LICENSE not found in $$src" >&2; exit 1; fi; \
+	if [ ! -f "$$src/THIRD_PARTY_LICENSES" ]; then echo "gardop THIRD_PARTY_LICENSES not found in $$src" >&2; exit 1; fi; \
+	if ! cmp -s "$$src/LICENSE" LICENSE.gardop; then echo "gardop LICENSE in $$src does not match LICENSE.gardop" >&2; exit 1; fi; \
+	if ! cmp -s "$$src/THIRD_PARTY_LICENSES" THIRD_PARTY_LICENSES.gardop; then \
+		if [ "$$from_tree" -eq 1 ]; then \
+			echo "warning: gardop THIRD_PARTY_LICENSES in $$src differs from THIRD_PARTY_LICENSES.gardop; shipping the source-tree file" >&2; \
+		else \
+			echo "gardop THIRD_PARTY_LICENSES in $$src does not match THIRD_PARTY_LICENSES.gardop" >&2; exit 1; \
+		fi; \
+	fi; \
+	cp LICENSE THIRD_PARTY_LICENSES $(DIST)/ || { echo "failed to copy HamMail license files" >&2; exit 1; }; \
+	cp LICENSE.gardop $(DIST)/LICENSE.gardop || { echo "failed to copy LICENSE.gardop" >&2; exit 1; }; \
+	cp "$$src/THIRD_PARTY_LICENSES" $(DIST)/THIRD_PARTY_LICENSES.gardop || { echo "failed to copy gardop THIRD_PARTY_LICENSES" >&2; exit 1; }; \
+	tar -C $(DIST) -czf hammail-$(VERSION)-companion.tar.gz $(HAMMAIL_BIN) $(GARDOP_BIN) LICENSE THIRD_PARTY_LICENSES LICENSE.gardop THIRD_PARTY_LICENSES.gardop || { echo "failed to write companion archive" >&2; exit 1; }; \
+	echo "wrote hammail-$(VERSION)-companion.tar.gz with companion $(GARDOP_BIN)"
 
 test:
 	$(GO) test ./internal/audio/... ./internal/config/... ./internal/licenses/... ./internal/mailstore/... ./internal/session/... ./internal/rig/... ./internal/rmslist/... ./internal/prop/... ./internal/ionlink/... ./internal/tnc/... ./internal/telemetry/... ./internal/version/...

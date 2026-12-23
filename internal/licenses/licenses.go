@@ -25,11 +25,14 @@ const FullTextsHint = "Full list and license texts: hammail --licenses, Help > A
 
 // Component is one license entry shown in About and --licenses.
 type Component struct {
+	Title   string
 	Name    string
 	Version string
 	License string
 	Notes   string
 	URL     string
+	Main    string
+	Source  string
 	Body    string
 }
 
@@ -171,6 +174,9 @@ func FullSummary() string {
 // ComponentText returns the selectable license text for one component.
 func ComponentText(c Component) string {
 	var b strings.Builder
+	if c.Title != "" {
+		fmt.Fprintf(&b, "%s\n", c.Title)
+	}
 	fmt.Fprintf(&b, "%s\n", c.Name)
 	if c.Version != "" {
 		fmt.Fprintf(&b, "Version: %s\n", c.Version)
@@ -180,6 +186,9 @@ func ComponentText(c Component) string {
 	}
 	if c.Notes != "" {
 		fmt.Fprintf(&b, "\n%s\n", c.Notes)
+	}
+	if c.Source != "" {
+		fmt.Fprintf(&b, "\n%s\n", c.Source)
 	}
 	if c.Body != "" {
 		b.WriteByte('\n')
@@ -227,6 +236,7 @@ func parseComponents(text string) []Component {
 	var cur Component
 	var body []string
 	inBody := false
+	lastHeader := ""
 	flush := func() {
 		if cur.Name == "" {
 			return
@@ -236,31 +246,101 @@ func parseComponents(text string) []Component {
 		cur = Component{}
 		body = nil
 		inBody = false
+		lastHeader = ""
 	}
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
-		if i+2 < len(lines) && isBar(lines[i]) && isBar(lines[i+2]) {
+		if isSectionStart(lines, i) {
 			flush()
+			cur.Title = strings.TrimSpace(lines[i+1])
+			i += 2
 			continue
 		}
-		switch {
-		case strings.HasPrefix(line, "Name:"):
-			cur.Name = strings.TrimSpace(strings.TrimPrefix(line, "Name:"))
-		case strings.HasPrefix(line, "Version:"):
-			cur.Version = strings.TrimSpace(strings.TrimPrefix(line, "Version:"))
-		case strings.HasPrefix(line, "License:"):
-			cur.License = strings.TrimSpace(strings.TrimPrefix(line, "License:"))
-		case strings.HasPrefix(line, "URL:"):
-			cur.URL = strings.TrimSpace(strings.TrimPrefix(line, "URL:"))
-		case strings.HasPrefix(line, "Notes:"):
-			cur.Notes = strings.TrimSpace(strings.TrimPrefix(line, "Notes:"))
-			inBody = true
-		case inBody:
+		trimmed := strings.TrimSpace(line)
+		if !inBody {
+			switch {
+			case strings.HasPrefix(trimmed, "Name:"):
+				cur.Name = strings.TrimSpace(strings.TrimPrefix(trimmed, "Name:"))
+				lastHeader = "Name"
+				continue
+			case strings.HasPrefix(trimmed, "Version:"):
+				cur.Version = strings.TrimSpace(strings.TrimPrefix(trimmed, "Version:"))
+				lastHeader = "Version"
+				continue
+			case strings.HasPrefix(trimmed, "License:"):
+				cur.License = strings.TrimSpace(strings.TrimPrefix(trimmed, "License:"))
+				lastHeader = "License"
+				continue
+			case strings.HasPrefix(trimmed, "URL:"):
+				cur.URL = strings.TrimSpace(strings.TrimPrefix(trimmed, "URL:"))
+				lastHeader = "URL"
+				continue
+			case strings.HasPrefix(trimmed, "Main:"):
+				cur.Main = strings.TrimSpace(strings.TrimPrefix(trimmed, "Main:"))
+				lastHeader = "Main"
+				continue
+			case strings.HasPrefix(trimmed, "Notes:"):
+				cur.Notes = strings.TrimSpace(strings.TrimPrefix(trimmed, "Notes:"))
+				lastHeader = "Notes"
+				continue
+			case strings.HasPrefix(trimmed, "Source:"):
+				cur.Source = strings.TrimSpace(strings.TrimPrefix(trimmed, "Source:"))
+				lastHeader = "Source"
+				continue
+			case trimmed == "":
+				if cur.Name != "" && (cur.Notes != "" || cur.Source != "" || cur.License != "") {
+					inBody = true
+				}
+				continue
+			case strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t"):
+				switch lastHeader {
+				case "Notes":
+					cur.Notes += " " + trimmed
+				case "Source":
+					cur.Source += " " + trimmed
+				case "License":
+					cur.License += " " + trimmed
+				}
+				continue
+			default:
+				if cur.Name != "" {
+					inBody = true
+				}
+			}
+		}
+		if inBody {
 			body = append(body, line)
 		}
 	}
 	flush()
 	return out
+}
+
+func isSectionStart(lines []string, i int) bool {
+	if i+2 >= len(lines) || !isBar(lines[i]) || !isBar(lines[i+2]) {
+		return false
+	}
+	for j := i + 3; j < len(lines); j++ {
+		if j+2 < len(lines) && isBar(lines[j]) && isBar(lines[j+2]) && looksLikeSectionTitle(lines, j) {
+			return false
+		}
+		if strings.HasPrefix(strings.TrimSpace(lines[j]), "Name:") {
+			return true
+		}
+	}
+	return false
+}
+
+func looksLikeSectionTitle(lines []string, i int) bool {
+	if i+2 >= len(lines) || !isBar(lines[i]) || !isBar(lines[i+2]) {
+		return false
+	}
+	for j := i + 3; j < len(lines) && j < i+12; j++ {
+		if strings.HasPrefix(strings.TrimSpace(lines[j]), "Name:") {
+			return true
+		}
+	}
+	return false
 }
 
 func isBar(line string) bool {
