@@ -56,14 +56,20 @@ func (conn *tncConn) Read(p []byte) (int, error) {
 
 	var data []byte
 	var ok bool
+	// eof() closes dataIn and eofChan together, and closed can race those
+	// closes. A closed dataIn already returns EOF after queued frames are
+	// drained, so Read must not treat eofChan or closed as the end while
+	// frames are still waiting.
 	select {
 	case data, ok = <-conn.dataIn:
-		if !ok {
-			return 0, io.EOF
-		}
 	case <-conn.closed:
-		return 0, ErrTNCClosed
-	case <-conn.eofChan:
+		select {
+		case data, ok = <-conn.dataIn:
+		default:
+			return 0, ErrTNCClosed
+		}
+	}
+	if !ok {
 		return 0, io.EOF
 	}
 

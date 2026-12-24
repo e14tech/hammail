@@ -124,10 +124,6 @@ func TestTelnetConnectOptionsHandshakeWithoutTransfer(t *testing.T) {
 }
 
 func TestTelnetConnectOptionsCompletesCMSHandshakeAndSendsOutbox(t *testing.T) {
-	// wl2k-go v1.0.2 fbb/b2f.go:600 reads a bytes.Buffer length while :637 writes it.
-	if raceEnabled {
-		t.Skip("wl2k-go v1.0.2 fbb/b2f.go:600 races with :637 during an outbox transfer")
-	}
 	store := openMailbox(t)
 	mid, err := store.Post(mailstore.Compose{
 		From:    "N0CALL",
