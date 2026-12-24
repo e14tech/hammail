@@ -4,7 +4,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="${VERSION:-0.6.2}"
+VERSION="${VERSION:-0.6.3}"
 DIST="${DIST:-$ROOT/dist}"
 GARDOP_REPO="${GARDOP_REPO:-https://github.com/e14tech/gardop.git}"
 GARDOP_REF="${GARDOP_REF:-b70368cee5ed66edf10302acb961d4f0062f87e2b742d456a8151c5f85eaa6f5}"

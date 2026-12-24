@@ -72,7 +72,7 @@ func TestHandshakeConnectAndDataStream(t *testing.T) {
 		mu.Lock()
 		ok := hasTel(telem, func(t Telemetry) bool { return t.Connected && t.Peer == "K4HVF" }) &&
 			hasTel(telem, func(t Telemetry) bool { return t.HasSNR }) &&
-			hasTel(telem, func(t Telemetry) bool { return t.HasGear && t.Gear == 4 }) &&
+			hasTel(telem, func(t Telemetry) bool { return t.HasGear && t.Gear == "4" }) &&
 			hasTel(telem, func(t Telemetry) bool { return t.HasPTT && t.PTT }) &&
 			hasTel(telem, func(t Telemetry) bool { return t.HasBuffer })
 		mu.Unlock()
@@ -89,7 +89,7 @@ func TestHandshakeConnectAndDataStream(t *testing.T) {
 	if !hasTel(telem, func(t Telemetry) bool { return t.HasSNR && t.SNR == 12.5 }) {
 		t.Fatalf("telemetry = %+v, want SNR 12.5", telem)
 	}
-	if !hasTel(telem, func(t Telemetry) bool { return t.HasGear && t.Gear == 4 }) {
+	if !hasTel(telem, func(t Telemetry) bool { return t.HasGear && t.Gear == "4" }) {
 		t.Fatalf("telemetry = %+v, want GEAR 4", telem)
 	}
 	if !hasTel(telem, func(t Telemetry) bool { return t.HasPTT && t.PTT }) {
@@ -162,7 +162,7 @@ func TestUnknownCommandAndTelemetry(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		tel := client.Telemetry()
-		if tel.HasGear && tel.Gear == 8 {
+		if tel.HasGear && tel.Gear == "8" {
 			return
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -233,12 +233,207 @@ func TestParseTelemetry(t *testing.T) {
 		t.Fatalf("SNR = %+v", tel)
 	}
 	tel = ParseTelemetry("GEAR 8")
-	if !tel.HasGear || tel.Gear != 8 {
+	if !tel.HasGear || tel.Gear != "8" {
 		t.Fatalf("GEAR = %+v", tel)
+	}
+	tel = ParseTelemetry("GEAR 12")
+	if !tel.HasGear || tel.Gear != "12" {
+		t.Fatalf("GEAR 12 = %+v", tel)
+	}
+	tel = ParseTelemetry("GEAR L")
+	if !tel.HasGear || tel.Gear != "L" {
+		t.Fatalf("GEAR L = %+v", tel)
+	}
+	tel = ParseTelemetry("BUSY ON")
+	if !tel.HasBusy || !tel.Busy {
+		t.Fatalf("BUSY ON = %+v", tel)
 	}
 	tel = ParseTelemetry("NEWSTATE ISS")
 	if !tel.Unknown {
 		t.Fatalf("unknown telemetry = %+v", tel)
+	}
+}
+
+func TestMergeTelemetrySequenceAndEvents(t *testing.T) {
+	var st Telemetry
+	steps := []struct {
+		line string
+		want Telemetry
+	}{
+		{line: "PTT ON", want: Telemetry{HasPTT: true, PTT: true}},
+		{line: "BUSY ON", want: Telemetry{HasPTT: true, PTT: true, HasBusy: true, Busy: true}},
+		{line: "SNR 5.0", want: Telemetry{HasPTT: true, PTT: true, HasBusy: true, Busy: true, HasSNR: true, SNR: 5.0}},
+		{line: "GEAR 3", want: Telemetry{HasPTT: true, PTT: true, HasBusy: true, Busy: true, HasSNR: true, SNR: 5.0, HasGear: true, Gear: "3"}},
+		{line: "PTT OFF", want: Telemetry{HasPTT: true, PTT: false, HasBusy: true, Busy: true, HasSNR: true, SNR: 5.0, HasGear: true, Gear: "3"}},
+	}
+	for _, step := range steps {
+		mergeTelemetry(&st, ParseTelemetry(step.line))
+		if st.HasPTT != step.want.HasPTT || st.PTT != step.want.PTT ||
+			st.HasBusy != step.want.HasBusy || st.Busy != step.want.Busy ||
+			st.HasSNR != step.want.HasSNR || st.SNR != step.want.SNR ||
+			st.HasGear != step.want.HasGear || st.Gear != step.want.Gear {
+			t.Fatalf("after %s state = %+v, want %+v", step.line, st, step.want)
+		}
+	}
+
+	mergeTelemetry(&st, ParseTelemetry("CONNECTED k4hvf"))
+	if !st.Connected || st.Peer != "K4HVF" {
+		t.Fatalf("connected state = %+v", st)
+	}
+	mergeTelemetry(&st, ParseTelemetry("SNR 6.5"))
+	if !st.Connected || st.Peer != "K4HVF" || !st.HasSNR || st.SNR != 6.5 {
+		t.Fatalf("connected should persist through later lines: %+v", st)
+	}
+	mergeTelemetry(&st, ParseTelemetry("FUTURE TELEMETRY 99"))
+	if !st.Connected || st.Peer != "K4HVF" || st.SNR != 6.5 {
+		t.Fatalf("unknown line changed state: %+v", st)
+	}
+	mergeTelemetry(&st, ParseTelemetry("DISCONNECTED"))
+	if st.Connected || !st.Disconnected || st.Peer != "" || st.HasPTT || st.HasBusy || st.HasSNR || st.HasGear || st.HasBuffer {
+		t.Fatalf("disconnect should clear live values: %+v", st)
+	}
+}
+
+func TestOnTelemetryMergedStateAndConnectEventsOnce(t *testing.T) {
+	tnc := startMockIonLink(t)
+	tnc.holdConnect = true
+	defer tnc.Close()
+
+	var mu sync.Mutex
+	var snaps []Telemetry
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	client, err := Dial(ctx, Options{
+		Addr: tnc.Addr(),
+		OnTelemetry: func(tel Telemetry) {
+			mu.Lock()
+			snaps = append(snaps, tel)
+			mu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tnc.mu.Lock()
+		ready := tnc.cmdConn != nil
+		tnc.mu.Unlock()
+		if ready {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	tnc.broadcast("PTT ON")
+	tnc.broadcast("BUSY ON")
+	tnc.broadcast("SNR 5.0")
+	tnc.broadcast("GEAR 3")
+	tnc.broadcast("PTT OFF")
+	tnc.broadcast("CONNECTED K4HVF")
+	tnc.broadcast("BUFFER 4")
+	tnc.broadcast("CONNECTED K4HVF")
+	tnc.broadcast("DISCONNECTED")
+	tnc.broadcast("DISCONNECTED")
+	tnc.broadcast("FUTURE TELEMETRY 99")
+
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(snaps)
+		mu.Unlock()
+		if n >= 8 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(snaps) < 8 {
+		t.Fatalf("telemetry callbacks = %d, want merged updates for each known line", len(snaps))
+	}
+	if !snaps[1].HasPTT || !snaps[1].PTT || !snaps[1].HasBusy || !snaps[1].Busy {
+		t.Fatalf("BUSY ON snapshot = %+v, want merged PTT and BUSY", snaps[1])
+	}
+	if !snaps[4].HasPTT || snaps[4].PTT || snaps[4].Gear != "3" || snaps[4].SNR != 5.0 {
+		t.Fatalf("PTT OFF snapshot = %+v", snaps[4])
+	}
+	connected := 0
+	disconnected := 0
+	for _, tel := range snaps {
+		if tel.Connected {
+			connected++
+		}
+		if tel.Disconnected {
+			disconnected++
+		}
+	}
+	if connected < 1 {
+		t.Fatal("expected a connected snapshot")
+	}
+	foundConnectedPersist := false
+	for _, tel := range snaps {
+		if tel.Line == "BUFFER 4" && tel.Connected && tel.Peer == "K4HVF" {
+			foundConnectedPersist = true
+		}
+	}
+	if !foundConnectedPersist {
+		t.Fatalf("connected did not persist: %+v", snaps)
+	}
+	last := snaps[len(snaps)-1]
+	if last.Connected || last.Peer != "" || last.HasPTT {
+		t.Fatalf("final merged state = %+v, want cleared disconnect", last)
+	}
+
+	c := &Client{
+		opts:       Options{OnTelemetry: func(Telemetry) {}},
+		connectCh:  make(chan connectResult, 4),
+		readerDone: make(chan struct{}),
+	}
+	c.waiting = true
+	c.handleLine("CONNECTED K4HVF")
+	c.handleLine("SNR 5.0")
+	c.handleLine("BUSY ON")
+	c.handleLine("PTT ON")
+	if n := drainConnectResults(c); n != 1 {
+		t.Fatalf("connect events after later status lines = %d, want 1", n)
+	}
+	c.handleLine("DISCONNECTED")
+	c.handleLine("PTT OFF")
+	c.handleLine("BUSY OFF")
+	if n := drainDisconnectResults(c); n != 1 {
+		t.Fatalf("disconnect events after later status lines = %d, want 1", n)
+	}
+}
+
+func drainConnectResults(c *Client) int {
+	n := 0
+	for {
+		select {
+		case res := <-c.connectCh:
+			if res.err == nil && res.peer != "" {
+				n++
+			}
+		default:
+			return n
+		}
+	}
+}
+
+func drainDisconnectResults(c *Client) int {
+	n := 0
+	for {
+		select {
+		case res := <-c.connectCh:
+			if res.err == ErrDisconnected {
+				n++
+			}
+		default:
+			return n
+		}
 	}
 }
 

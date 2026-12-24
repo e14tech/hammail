@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.3
+
+- Fix the TNC waterfall staying blank with gardop. HamMail now recognises Go-style help that prints flags with one dash, so a managed gardop is started with `--status-json` and `--fft-hz` and the status and spectrum lines reach the monitor.
+- Sort the Connect station table by the real values in each column, including band order, distance, reliability, and path quality by the reliability underneath. Rows with no estimate stay at the bottom, and the sort dropdown and column headers share one sort.
+- Give the Connect window more of the station list, size the Distance column to its contents, remember the window size, keep `Refresh List & Solar` readable, and label the band and sort dropdowns.
+- Keep the About window from jumping when switching between the HamMail, gardop, and IonLink tabs.
+- Sort mailbox Date and Size by the real date and byte count, and keep the same message open after a sort.
+- Keep IonLink PTT, busy, SNR, gear, and connection state until a later line changes them. Show a dash for anything IonLink has not reported, light the TNC monitor from that state, and stop repeating the same status line in the session log.
+
 ## 0.6.2
 
 - Fix outgoing Telnet, ARDOP, and IonLink connects that hung after the CMS greeting. HamMail is the calling station, so it now answers the B2F handshake and sends the `;PR:` secure-login reply instead of waiting as session master.

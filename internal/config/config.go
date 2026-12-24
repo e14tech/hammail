@@ -123,6 +123,9 @@ type Config struct {
 	RigctldArgs  string `json:"rigctld_args,omitempty"`
 
 	PropEngine string `json:"prop_engine,omitempty"`
+
+	ConnectWidth  int `json:"connect_width,omitempty"`
+	ConnectHeight int `json:"connect_height,omitempty"`
 }
 
 // Dir returns the HamMail configuration directory.
@@ -295,6 +298,12 @@ func (c Config) Normalize() Config {
 	c.RigPTTPort = strings.TrimSpace(c.RigPTTPort)
 	c.RigctldArgs = strings.TrimSpace(c.RigctldArgs)
 	c.PropEngine = normalizePropEngine(c.PropEngine)
+	if c.ConnectWidth < 0 {
+		c.ConnectWidth = 0
+	}
+	if c.ConnectHeight < 0 {
+		c.ConnectHeight = 0
+	}
 	if c.MailboxDir == "" {
 		if mbox, err := DefaultMailboxDir(); err == nil {
 			c.MailboxDir = mbox

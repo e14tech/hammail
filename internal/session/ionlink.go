@@ -397,18 +397,30 @@ func FormatTelemetry(tel ionlink.Telemetry) string {
 		snr = fmt.Sprintf("%.1f dB", tel.SNR)
 	}
 	gear := "—"
-	if tel.HasGear {
-		gear = strconv.Itoa(tel.Gear)
+	if tel.HasGear && tel.Gear != "" {
+		gear = tel.Gear
 	}
-	ptt := "off"
-	if tel.HasPTT && tel.PTT {
-		ptt = "ON"
+	ptt := "—"
+	if tel.HasPTT {
+		if tel.PTT {
+			ptt = "ON"
+		} else {
+			ptt = "off"
+		}
+	}
+	busy := "—"
+	if tel.HasBusy {
+		if tel.Busy {
+			busy = "ON"
+		} else {
+			busy = "off"
+		}
 	}
 	buf := "—"
 	if tel.HasBuffer {
 		buf = strconv.Itoa(tel.Buffer)
 	}
-	state := "idle"
+	state := "—"
 	if tel.Connected {
 		state = "connected"
 		if tel.Peer != "" {
@@ -417,7 +429,7 @@ func FormatTelemetry(tel ionlink.Telemetry) string {
 	} else if tel.Disconnected {
 		state = "disconnected"
 	}
-	return fmt.Sprintf("IonLink %s  SNR %s  Gear %s  PTT %s  Buffer %s", state, snr, gear, ptt, buf)
+	return fmt.Sprintf("IonLink %s  SNR %s  Gear %s  PTT %s  Busy %s  Buffer %s", state, snr, gear, ptt, busy, buf)
 }
 
 type ionlinkSessionConn struct {

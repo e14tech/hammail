@@ -52,9 +52,14 @@ type App struct {
 	archiveAct         *qt.QAction
 	deleteAct          *qt.QAction
 
-	currentFolder mailstore.Folder
-	currentMID    string
-	messages      []mailstore.Summary
+	currentFolder     mailstore.Folder
+	currentMID        string
+	messages          []mailstore.Summary
+	mailSortCol       int
+	mailSortDesc      bool
+	mailSortOn        bool
+	sessionIonLink    bool
+	lastIonLinkStatus string
 
 	sessionMu          sync.Mutex
 	sessionCancel      context.CancelFunc
@@ -163,11 +168,13 @@ func (a *App) build() {
 	a.table.SetSelectionBehavior(qt.QAbstractItemView__SelectRows)
 	a.table.SetSelectionMode(qt.QAbstractItemView__SingleSelection)
 	a.table.SetEditTriggers(qt.QAbstractItemView__NoEditTriggers)
-	a.table.SetSortingEnabled(true)
+	a.table.SetSortingEnabled(false)
 	a.table.SetAlternatingRowColors(true)
 	a.table.VerticalHeader().SetVisible(false)
 	a.table.HorizontalHeader().SetStretchLastSection(false)
 	a.table.HorizontalHeader().SetSectionResizeMode2(2, qt.QHeaderView__Stretch)
+	a.table.HorizontalHeader().SetSectionsClickable(true)
+	a.table.HorizontalHeader().SetSortIndicatorShown(true)
 	a.table.SetColumnWidth(0, 28)
 	a.table.SetContextMenuPolicy(qt.CustomContextMenu)
 	vsplit.AddWidget(a.table.QWidget)
@@ -175,6 +182,7 @@ func (a *App) build() {
 		a.showRow(row)
 	})
 	a.table.OnCustomContextMenuRequested(a.showMessageMenu)
+	a.table.HorizontalHeader().OnSectionClicked(func(col int) { a.sortMailbox(col) })
 
 	readerPane := qt.NewQWidget2()
 	readerLayout := qt.NewQVBoxLayout(readerPane)
@@ -377,7 +385,34 @@ func (a *App) loadFolder() {
 		return
 	}
 	a.messages = msgs
-	a.table.SetSortingEnabled(false)
+	if a.mailSortOn {
+		sortMailboxRows(a.messages, a.mailSortCol, a.mailSortDesc, a.currentFolder == mailstore.Outbox || a.currentFolder == mailstore.Sent)
+	}
+	a.fillMailboxTable()
+	a.clearReader()
+	a.status.ShowMessage(fmt.Sprintf("%s: %d message(s)", a.currentFolder, len(msgs)))
+}
+
+func (a *App) sortMailbox(col int) {
+	if col < 0 || col > mailColSize {
+		return
+	}
+	if a.mailSortOn && a.mailSortCol == col {
+		a.mailSortDesc = !a.mailSortDesc
+	} else {
+		a.mailSortCol = col
+		a.mailSortDesc = false
+		a.mailSortOn = true
+	}
+	keep := a.currentMID
+	sortMailboxRows(a.messages, a.mailSortCol, a.mailSortDesc, a.currentFolder == mailstore.Outbox || a.currentFolder == mailstore.Sent)
+	a.fillMailboxTable()
+	a.table.HorizontalHeader().SetSortIndicator(a.mailSortCol, sortOrder(a.mailSortDesc))
+	a.reselectMailbox(keep)
+}
+
+func (a *App) fillMailboxTable() {
+	msgs := a.messages
 	a.table.SetRowCount(len(msgs))
 	showTo := a.currentFolder == mailstore.Outbox || a.currentFolder == mailstore.Sent
 	for i, msg := range msgs {
@@ -400,9 +435,20 @@ func (a *App) loadFolder() {
 			a.table.SetItem(i, col, item)
 		}
 	}
-	a.table.SetSortingEnabled(true)
-	a.clearReader()
-	a.status.ShowMessage(fmt.Sprintf("%s: %d message(s)", a.currentFolder, len(msgs)))
+}
+
+func (a *App) reselectMailbox(mid string) {
+	if mid == "" {
+		return
+	}
+	for row := 0; row < a.table.RowCount(); row++ {
+		item := a.table.Item(row, 0)
+		if item != nil && item.Data(int(qt.UserRole)).ToString() == mid {
+			a.table.SelectRow(row)
+			a.showRow(row)
+			return
+		}
+	}
 }
 
 func (a *App) showRow(row int) {
@@ -810,6 +856,7 @@ func (a *App) ensureRadioPicker(transport string) *ardopConnectDialog {
 		a.connectPicker.reloadBandwidthChoices()
 	}
 	a.connectPicker.onPopOut = a.showTNCMonitorPopout
+	a.connectPicker.onSize = a.saveConnectSize
 	return a.connectPicker
 }
 
@@ -836,6 +883,11 @@ func (a *App) runRadioConnect(picker *ardopConnectDialog) {
 	a.stopIdleTelemetry()
 	ctx, cancel := context.WithCancel(context.Background())
 	dlg := newSessionDialog(a.window.QWidget, cancel)
+	a.sessionIonLink = target.Transport == config.TransportIonLink
+	a.lastIonLinkStatus = ""
+	if a.sessionIonLink && dlg.monitor != nil {
+		dlg.monitor.setIonLinkMode(true)
+	}
 	dlg.onClosed = func() {
 		if a.isClosing() || dlg.stuckShown {
 			return
@@ -917,6 +969,7 @@ func (a *App) runRadioConnect(picker *ardopConnectDialog) {
 			a.managedStop = nil
 			a.sessionRig = nil
 			a.sessionNeedsUnkey = false
+			a.sessionIonLink = false
 			a.sessionConfirmExit = nil
 			a.sessionKillModem = nil
 			if a.leftoverGone != nil && a.leftoverGone() {
@@ -932,6 +985,22 @@ func (a *App) runRadioConnect(picker *ardopConnectDialog) {
 			a.refresh()
 		})
 	}()
+}
+
+func (a *App) saveConnectSize(width, height int) {
+	if width <= 0 || height <= 0 {
+		return
+	}
+	if a.cfg.ConnectWidth == width && a.cfg.ConnectHeight == height {
+		return
+	}
+	a.cfg.ConnectWidth = width
+	a.cfg.ConnectHeight = height
+	if a.connectPicker != nil {
+		a.connectPicker.cfg.ConnectWidth = width
+		a.connectPicker.cfg.ConnectHeight = height
+	}
+	_ = a.cfg.Save()
 }
 
 func (a *App) saveConnectBandwidth(target ardopTarget) error {
@@ -1066,7 +1135,13 @@ func (a *App) runIonLinkSession(ctx context.Context, cfg config.Config, store *m
 		OnTelemetry: func(tel ionlink.Telemetry) {
 			text := session.FormatTelemetry(tel)
 			mainthread.Start(func() {
-				dlg.apply(session.Event{Kind: session.KindTelemetry, Message: text, Telemetry: text})
+				dlg.applyIonLinkStatus(text, tel)
+				if a.tncPopout != nil && a.tncPopout.panel != nil {
+					a.tncPopout.panel.applyIonLink(tel)
+				}
+				if a.connectPicker != nil {
+					a.connectPicker.applyIonLink(tel)
+				}
 			})
 		},
 	}
@@ -1229,6 +1304,9 @@ func (a *App) handleTNCEvent(ev telemetry.Event) {
 func (a *App) showTNCMonitorPopout() {
 	if a.tncPopout == nil {
 		a.tncPopout = newTNCMonitorWindow(a.window.QWidget)
+		if a.sessionIonLink && a.tncPopout.panel != nil {
+			a.tncPopout.panel.setIonLinkMode(true)
+		}
 		if a.tncHub != nil {
 			snap := a.tncHub.Snapshot()
 			if snap.HasStatus {
