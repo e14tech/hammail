@@ -195,19 +195,31 @@ func (tnc *TNC) init() (err error) {
 	return nil
 }
 
-func decodeTNCStream(fType byte, rd *bufio.Reader, isTCP bool, frames chan<- frame, errors chan<- error) {
+func decodeTNCStream(fType byte, rd *bufio.Reader, isTCP bool, frames chan<- frame, errors chan<- error, closed <-chan struct{}) {
 	for {
 		frame, err := readFrameOfType(fType, rd, isTCP)
 		if err != nil {
-			errors <- err
+			select {
+			case errors <- err:
+			case <-closed:
+				return
+			}
 		} else {
-			frames <- frame
+			select {
+			case frames <- frame:
+			case <-closed:
+				return
+			}
 		}
 
-		if err == io.EOF {
-			break
+		if err != nil && !recoverableFrameError(err) {
+			return
 		}
 	}
+}
+
+func recoverableFrameError(err error) bool {
+	return errors.Is(err, ErrChecksumMismatch)
 }
 
 func (tnc *TNC) runControlLoop() error {
@@ -218,10 +230,10 @@ func (tnc *TNC) runControlLoop() error {
 	errors := make(chan error)
 
 	if tnc.isTCP {
-		go decodeTNCStream('c', rd, tnc.isTCP, frames, errors)
-		go decodeTNCStream('d', bufio.NewReader(tnc.dataConn), tnc.isTCP, frames, errors)
+		go decodeTNCStream('c', rd, tnc.isTCP, frames, errors, tnc.closedCh)
+		go decodeTNCStream('d', bufio.NewReader(tnc.dataConn), tnc.isTCP, frames, errors, tnc.closedCh)
 	} else {
-		go decodeTNCStream('*', rd, false, frames, errors)
+		go decodeTNCStream('*', rd, false, frames, errors, tnc.closedCh)
 	}
 
 	go func() {
@@ -233,7 +245,7 @@ func (tnc *TNC) runControlLoop() error {
 			case err = <-errors:
 			}
 
-			if _, ok := err.(*net.OpError); err == io.EOF || ok {
+			if err != nil && !recoverableFrameError(err) {
 				break
 			} else if err != nil {
 				if debugEnabled() {

@@ -27,7 +27,7 @@ func TestRunRequiresCallsign(t *testing.T) {
 
 func TestRunDialError(t *testing.T) {
 	store := openMailbox(t)
-	var events []Event
+	var events eventLog
 	_, err := Run(context.Background(), Options{
 		Callsign: "N0CALL",
 		Password: "pw",
@@ -38,8 +38,9 @@ func TestRunDialError(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "connection refused") {
 		t.Fatalf("err = %v", err)
 	}
-	if !hasKind(events, KindConnecting) || !hasKind(events, KindError) {
-		t.Fatalf("events = %+v", events)
+	got := events.snapshot()
+	if !hasKind(got, KindConnecting) || !hasKind(got, KindError) {
+		t.Fatalf("events = %+v", got)
 	}
 }
 
@@ -131,7 +132,7 @@ func TestRunEmptyCMSExchange(t *testing.T) {
 
 	go serveEmptyCMS(t, ln)
 
-	var events []Event
+	var events eventLog
 	stats, err := Run(context.Background(), Options{
 		Callsign:   "N0CALL",
 		Password:   "pw",
@@ -148,9 +149,10 @@ func TestRunEmptyCMSExchange(t *testing.T) {
 	if len(stats.Sent) != 0 || len(stats.Received) != 0 {
 		t.Fatalf("stats = %+v", stats)
 	}
+	got := events.snapshot()
 	for _, kind := range []Kind{KindConnecting, KindHandshaking, KindCompleted} {
-		if !hasKind(events, kind) {
-			t.Fatalf("missing %s in %+v", kind, events)
+		if !hasKind(got, kind) {
+			t.Fatalf("missing %s in %+v", kind, got)
 		}
 	}
 }
@@ -229,10 +231,25 @@ func openMailbox(t *testing.T) *mailstore.Store {
 	return store
 }
 
-func collect(dst *[]Event) func(Event) {
+type eventLog struct {
+	mu     sync.Mutex
+	events []Event
+}
+
+func collect(dst *eventLog) func(Event) {
 	return func(ev Event) {
-		*dst = append(*dst, ev)
+		dst.mu.Lock()
+		dst.events = append(dst.events, ev)
+		dst.mu.Unlock()
 	}
+}
+
+func (dst *eventLog) snapshot() []Event {
+	dst.mu.Lock()
+	defer dst.mu.Unlock()
+	out := make([]Event, len(dst.events))
+	copy(out, dst.events)
+	return out
 }
 
 func hasKind(events []Event, kind Kind) bool {

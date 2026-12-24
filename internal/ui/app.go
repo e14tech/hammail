@@ -74,7 +74,6 @@ type App struct {
 	sessionStopModem   func() error
 	sessionGen         uint64
 	closeFlags         session.CloseFlags
-	leftoverStop       func() error
 	leftoverKill       func()
 	leftoverGone       func() bool
 	stuckBox           *qt.QMessageBox
@@ -838,7 +837,7 @@ func (a *App) runRadioConnect(picker *ardopConnectDialog) {
 	ctx, cancel := context.WithCancel(context.Background())
 	dlg := newSessionDialog(a.window.QWidget, cancel)
 	dlg.onClosed = func() {
-		if a.isClosing() {
+		if a.isClosing() || dlg.stuckShown {
 			return
 		}
 		if shouldReopenConnectPicker(true, pickerSessionErr(dlg.failed)) {
@@ -921,7 +920,6 @@ func (a *App) runRadioConnect(picker *ardopConnectDialog) {
 			a.sessionConfirmExit = nil
 			a.sessionKillModem = nil
 			if a.leftoverGone != nil && a.leftoverGone() {
-				a.leftoverStop = nil
 				a.leftoverKill = nil
 				a.leftoverGone = nil
 			}
@@ -1008,7 +1006,7 @@ func (a *App) runARDOPSession(ctx context.Context, cfg config.Config, store *mai
 		}
 		if managed.Launched() && !managed.ProcessGone() {
 			a.noteExitFailure(gen)
-			a.rememberLeftover(func() error { return managed.Stop() }, func() { _ = managed.KillProcess() }, managed.ProcessGone)
+			a.rememberLeftover(func() { _ = managed.KillProcess() }, managed.ProcessGone)
 			a.showSessionStuck(dlg)
 		}
 	}()
@@ -1095,7 +1093,7 @@ func (a *App) runIonLinkSession(ctx context.Context, cfg config.Config, store *m
 		}
 		if dialer.Started() && !dialer.ProcessGone() {
 			a.noteExitFailure(gen)
-			a.rememberLeftover(func() error { return dialer.Close() }, func() { _ = dialer.KillProcess() }, dialer.ProcessGone)
+			a.rememberLeftover(func() { _ = dialer.KillProcess() }, dialer.ProcessGone)
 			a.showSessionStuck(dlg)
 		}
 	}()
@@ -1283,9 +1281,8 @@ func (a *App) noteExitFailure(gen uint64) {
 	a.closeFlags.NoteExit(gen)
 }
 
-func (a *App) rememberLeftover(stop func() error, kill func(), gone func() bool) {
+func (a *App) rememberLeftover(kill func(), gone func() bool) {
 	a.sessionMu.Lock()
-	a.leftoverStop = stop
 	a.leftoverKill = kill
 	a.leftoverGone = gone
 	a.sessionMu.Unlock()
@@ -1334,7 +1331,6 @@ func (a *App) prepareRadioSession() bool {
 	}
 	if gone() {
 		a.sessionMu.Lock()
-		a.leftoverStop = nil
 		a.leftoverKill = nil
 		a.leftoverGone = nil
 		a.sessionMu.Unlock()

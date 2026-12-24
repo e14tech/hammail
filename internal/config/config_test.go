@@ -230,6 +230,13 @@ func TestAudioDeviceConfigRoundTripAndLegacyValues(t *testing.T) {
 	if got.IonLinkInDev != "" || got.IonLinkOutDev != "" {
 		t.Fatalf("default ionlink devices = %q %q", got.IonLinkInDev, got.IonLinkOutDev)
 	}
+	if !got.RadioAudioSplit() {
+		t.Fatal("a bare gardop index must stay visible as a split until the user picks a device")
+	}
+	shared := got.SetSharedRadioAudio("USB Audio Codec", "USB Audio Codec")
+	if shared.RadioAudioSplit() {
+		t.Fatal("picking one device should resolve the split")
+	}
 }
 
 func TestMigrateV01ConfigPreservesTelnetAndFillsDefaults(t *testing.T) {

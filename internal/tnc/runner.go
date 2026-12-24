@@ -179,10 +179,15 @@ func (p *Process) waitReady(ctx context.Context) error {
 		conn, err := net.DialTimeout("tcp", p.spec.ReadyAddr, 200*time.Millisecond)
 		if err == nil {
 			_ = conn.Close()
+			timer := time.NewTimer(150 * time.Millisecond)
 			select {
 			case <-p.exited:
+				timer.Stop()
 				return fmt.Errorf("%s exited before listening on %s: %v%s", p.spec.Name, p.spec.ReadyAddr, p.exitErr, p.stderrSuffix())
-			default:
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
 				return nil
 			}
 		}

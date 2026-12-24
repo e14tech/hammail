@@ -443,13 +443,25 @@ func shareAudioDevice(gardop, ionlink string) (string, string) {
 	gardop = normalizeAudioDevice(gardop)
 	ionlink = normalizeAudioDevice(ionlink)
 	switch {
-	case gardop != "" && ionlink == "":
+	case gardop != "" && ionlink == "" && !bareAudioIndex(gardop):
 		return gardop, gardop
-	case ionlink != "" && gardop == "":
+	case ionlink != "" && gardop == "" && !bareAudioIndex(ionlink):
 		return ionlink, ionlink
 	default:
 		return gardop, ionlink
 	}
+}
+
+func bareAudioIndex(device string) bool {
+	if device == "" {
+		return false
+	}
+	for _, r := range device {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // RadioAudioSplit reports whether saved gardop and IonLink devices disagree.
@@ -469,6 +481,9 @@ func (c Config) SetSharedRadioAudio(rx, tx string) Config {
 func audioDevicesDiffer(a, b string) bool {
 	a = normalizeAudioDevice(a)
 	b = normalizeAudioDevice(b)
+	if bareAudioIndex(a) || bareAudioIndex(b) {
+		return a != b
+	}
 	return a != "" && b != "" && !strings.EqualFold(a, b)
 }
 
