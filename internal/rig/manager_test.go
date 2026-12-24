@@ -142,6 +142,37 @@ func TestManagedProcessEarlyExit(t *testing.T) {
 	}
 }
 
+func TestApplyRestartsExitedRigctld(t *testing.T) {
+	t.Setenv("HAMMAIL_RIGCTLD_HELPER", "1")
+	mgr := &Manager{}
+	t.Cleanup(func() { _ = mgr.Stop() })
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	cfg := ManagedConfig{Path: os.Args[0], Model: 1, PTTMethod: "cat", Port: freeTCPPort(t)}
+	if err := mgr.Apply(ctx, cfg); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	mgr.mu.Lock()
+	proc := mgr.proc
+	mgr.mu.Unlock()
+	if proc == nil {
+		t.Fatal("expected rigctld process")
+	}
+	_ = proc.Kill()
+	if !proc.WaitExit(2 * time.Second) {
+		t.Fatal("rigctld did not exit")
+	}
+	if mgr.Running() || mgr.Address() != "" {
+		t.Fatal("exited rigctld must not look running")
+	}
+	if err := mgr.Apply(ctx, cfg); err != nil {
+		t.Fatalf("Apply after exit: %v", err)
+	}
+	if !mgr.Running() {
+		t.Fatal("Apply should restart an exited rigctld")
+	}
+}
+
 func TestManagedProcessRequiresModel(t *testing.T) {
 	mgr := &Manager{}
 	if err := mgr.Apply(context.Background(), ManagedConfig{Path: os.Args[0]}); err == nil {

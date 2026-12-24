@@ -16,7 +16,7 @@ const (
 	pttFinalTries     = 3
 	pttFinalTry       = 1500 * time.Millisecond
 	pttFinalBudget    = 4500 * time.Millisecond
-	stuckTransmitWarn = "The radio may still be transmitting."
+	stuckTransmitWarn = "The radio may still be transmitting. Check the radio and turn it off if needed."
 )
 
 // pttGate serializes HamMail rig keying. After close starts, key-ups are

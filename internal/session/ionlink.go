@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/e14tech/hammail/internal/audio"
 	"github.com/e14tech/hammail/internal/config"
@@ -50,6 +51,9 @@ type IonLinkDialer struct {
 	startID uint64
 	halted  bool
 }
+
+// beforeIonLinkOnStarted is a test seam between launch and process storage.
+var beforeIonLinkOnStarted func()
 
 // Dial implements Dialer.
 func (d *IonLinkDialer) Dial(ctx context.Context, req DialRequest) (net.Conn, error) {
@@ -201,9 +205,12 @@ func (d *IonLinkDialer) startManaged(ctx context.Context, addr, mycall string) e
 		ReadyAddr: ready,
 		OnLog:     d.OnLog,
 		OnStarted: func(proc *tnc.Process) {
+			if beforeIonLinkOnStarted != nil {
+				beforeIonLinkOnStarted()
+			}
 			d.mu.Lock()
 			defer d.mu.Unlock()
-			if d.halted || d.startID != id {
+			if d.startID != id {
 				return
 			}
 			d.proc = proc
@@ -251,6 +258,20 @@ func (d *IonLinkDialer) ProcessGone() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.proc == nil || d.proc.Exited()
+}
+
+// WaitExit waits up to wait for the ionlink process to exit.
+func (d *IonLinkDialer) WaitExit(wait time.Duration) bool {
+	if d == nil {
+		return true
+	}
+	d.mu.Lock()
+	proc := d.proc
+	d.mu.Unlock()
+	if proc == nil {
+		return true
+	}
+	return proc.WaitExit(wait)
 }
 
 // KillProcess sends SIGKILL to a launched ionlink.

@@ -10,18 +10,19 @@ import (
 )
 
 type sessionDialog struct {
-	dialog    *qt.QDialog
-	status    *qt.QLabel
-	telemetry *qt.QLabel
-	progress  *qt.QProgressBar
-	log       *qt.QPlainTextEdit
-	abort     *qt.QPushButton
-	monitor   *tncMonitorPanel
-	cancel    context.CancelFunc
-	onClosed  func()
-	finished  bool
-	failed    bool
-	closed    bool
+	dialog     *qt.QDialog
+	status     *qt.QLabel
+	telemetry  *qt.QLabel
+	progress   *qt.QProgressBar
+	log        *qt.QPlainTextEdit
+	abort      *qt.QPushButton
+	monitor    *tncMonitorPanel
+	cancel     context.CancelFunc
+	onClosed   func()
+	finished   bool
+	failed     bool
+	closed     bool
+	stuckShown bool
 }
 
 func newSessionDialog(parent *qt.QWidget, cancel context.CancelFunc) *sessionDialog {
@@ -131,7 +132,7 @@ func (d *sessionDialog) warnStuckTransmit() {
 	if d == nil {
 		return
 	}
-	text := "The radio may still be transmitting. Check the radio and turn it off if needed."
+	text := session.StuckTransmitWarning()
 	d.status.SetText(text)
 	d.log.AppendPlainText(text)
 }

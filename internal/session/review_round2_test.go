@@ -337,6 +337,10 @@ func TestCloseStopThenSessionCleanupStillUnkeys(t *testing.T) {
 	helper := writeModemHelper(t)
 	t.Setenv("HAMMAIL_TEST_PORT", portOf(addr))
 	managed := &ManagedARDOP{Enabled: true, Managed: true, Path: helper, Addr: addr, Call: "N0CALL"}
+	t.Cleanup(func() {
+		_ = managed.KillProcess()
+		_ = managed.Stop()
+	})
 	if err := managed.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -346,7 +350,6 @@ func TestCloseStopThenSessionCleanupStillUnkeys(t *testing.T) {
 	cfg := config.Config{RigMode: config.RigModeXMLRPC, RigPTT: true, RigAddress: "127.0.0.1:12345"}
 	plan := PlanRadioKeying(cfg, config.TransportARDOP, true, false)
 
-	need := NeedFinalUnkey(cfg, config.TransportARDOP, managed.Launched(), plan)
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
@@ -355,11 +358,15 @@ func TestCloseStopThenSessionCleanupStillUnkeys(t *testing.T) {
 	}()
 	go func() {
 		defer wg.Done()
+		need := NeedFinalUnkey(cfg, config.TransportARDOP, managed.Launched(), plan)
 		_ = FinishARDOPSession(need, dialer, managed)
 	}()
 	wg.Wait()
 	if !managed.ProcessGone() {
 		t.Fatal("concurrent stops should wait until gardop has exited")
+	}
+	if !NeedFinalUnkey(cfg, config.TransportARDOP, managed.Launched(), plan) {
+		t.Fatal("Stop must leave the final unkey required")
 	}
 	if rig.keyed || rig.offCalls == 0 {
 		t.Fatal("session cleanup should unkey after the modem exit")
@@ -374,6 +381,10 @@ func TestFinalUnkeyAfterGardopStartFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	managed := &ManagedARDOP{Enabled: true, Managed: true, Path: helper, Addr: addr, Call: "N0CALL"}
+	t.Cleanup(func() {
+		_ = managed.KillProcess()
+		_ = managed.Stop()
+	})
 	if err := managed.Start(context.Background()); err == nil {
 		t.Fatal("expected gardop launch to fail its ready wait")
 	}
@@ -399,6 +410,10 @@ func TestFinalUnkeyAfterHardKill(t *testing.T) {
 	helper := writeModemHelper(t)
 	t.Setenv("HAMMAIL_TEST_PORT", portOf(addr))
 	managed := &ManagedARDOP{Enabled: true, Managed: true, Path: helper, Addr: addr, Call: "N0CALL"}
+	t.Cleanup(func() {
+		_ = managed.KillProcess()
+		_ = managed.Stop()
+	})
 	if err := managed.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}

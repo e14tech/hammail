@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/e14tech/hammail/internal/audio"
 	"github.com/e14tech/hammail/internal/config"
@@ -41,6 +42,9 @@ type ManagedARDOP struct {
 	startID  uint64
 	halted   bool
 }
+
+// beforeGardopOnStarted is a test seam between launch and process storage.
+var beforeGardopOnStarted func()
 
 // Start launches gardop when managed mode is enabled.
 func (m *ManagedARDOP) Start(ctx context.Context) error {
@@ -142,9 +146,12 @@ func (m *ManagedARDOP) Start(ctx context.Context) error {
 		ReadyAddr: tnc.LoopbackReadyAddr(addr, port),
 		OnLog:     m.OnLog,
 		OnStarted: func(proc *tnc.Process) {
+			if beforeGardopOnStarted != nil {
+				beforeGardopOnStarted()
+			}
 			m.mu.Lock()
 			defer m.mu.Unlock()
-			if m.halted || m.startID != id {
+			if m.startID != id {
 				return
 			}
 			m.proc = proc
@@ -284,6 +291,20 @@ func (m *ManagedARDOP) ProcessGone() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.proc == nil || m.proc.Exited()
+}
+
+// WaitExit waits up to d for the gardop process to exit.
+func (m *ManagedARDOP) WaitExit(d time.Duration) bool {
+	if m == nil {
+		return true
+	}
+	m.mu.Lock()
+	proc := m.proc
+	m.mu.Unlock()
+	if proc == nil {
+		return true
+	}
+	return proc.WaitExit(d)
 }
 
 // KillProcess sends SIGKILL to a launched gardop.

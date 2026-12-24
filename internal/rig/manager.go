@@ -17,10 +17,12 @@ import (
 type Manager struct {
 	OnLog func(string)
 
-	mu     sync.Mutex
-	proc   *tnc.Process
-	cfg    ManagedConfig
-	active bool
+	mu      sync.Mutex
+	proc    *tnc.Process
+	cfg     ManagedConfig
+	active  bool
+	startID uint64
+	halted  bool
 }
 
 // Apply starts or restarts managed rigctld for cfg. A matching running
@@ -35,7 +37,7 @@ func (m *Manager) Apply(ctx context.Context, cfg ManagedConfig) error {
 	}
 
 	m.mu.Lock()
-	same := m.active && m.proc != nil && managedConfigEqual(m.cfg, cfg)
+	same := m.active && m.proc != nil && !m.proc.Exited() && managedConfigEqual(m.cfg, cfg)
 	m.mu.Unlock()
 	if same {
 		return nil
@@ -52,18 +54,48 @@ func (m *Manager) Apply(ctx context.Context, cfg ManagedConfig) error {
 	args := RigctldArgs(cfg)
 	ready := cfg.ListenAddr()
 	m.logf("Starting managed rigctld %s %s", path, strings.Join(args, " "))
+	m.mu.Lock()
+	m.startID++
+	id := m.startID
+	m.halted = false
+	m.mu.Unlock()
 	proc, err := tnc.Start(ctx, tnc.Spec{
 		Name:      "rigctld",
 		Path:      path,
 		Args:      args,
 		ReadyAddr: ready,
 		OnLog:     m.OnLog,
+		OnStarted: func(proc *tnc.Process) {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if m.startID != id {
+				return
+			}
+			m.proc = proc
+			m.cfg = cfg
+			m.active = true
+		},
 	})
 	if err != nil {
+		m.clearProcIfExited()
 		return err
 	}
 
 	m.mu.Lock()
+	halted := m.halted || m.startID != id
+	m.mu.Unlock()
+	if halted {
+		_ = proc.Stop()
+		m.clearProcIfExited()
+		return fmt.Errorf("rigctld start was stopped")
+	}
+	m.mu.Lock()
+	if m.halted || m.startID != id {
+		m.mu.Unlock()
+		_ = proc.Stop()
+		m.clearProcIfExited()
+		return fmt.Errorf("rigctld start was stopped")
+	}
 	m.proc = proc
 	m.cfg = cfg
 	m.active = true
@@ -72,12 +104,23 @@ func (m *Manager) Apply(ctx context.Context, cfg ManagedConfig) error {
 	return nil
 }
 
+func (m *Manager) clearProcIfExited() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.proc != nil && m.proc.Exited() {
+		m.proc = nil
+		m.active = false
+		m.cfg = ManagedConfig{}
+	}
+}
+
 // Stop shuts down a managed rigctld process.
 func (m *Manager) Stop() error {
 	if m == nil {
 		return nil
 	}
 	m.mu.Lock()
+	m.halted = true
 	proc := m.proc
 	m.mu.Unlock()
 	var err error
@@ -101,7 +144,7 @@ func (m *Manager) Running() bool {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.active && m.proc != nil
+	return m.active && m.proc != nil && !m.proc.Exited()
 }
 
 // Address returns the loopback address of the managed daemon, if running.
@@ -111,7 +154,7 @@ func (m *Manager) Address() string {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !m.active {
+	if !m.active || m.proc == nil || m.proc.Exited() {
 		return ""
 	}
 	return m.cfg.ListenAddr()

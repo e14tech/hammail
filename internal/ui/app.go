@@ -75,7 +75,9 @@ type App struct {
 	sessionGen         uint64
 	closeFlags         session.CloseFlags
 	leftoverStop       func() error
+	leftoverKill       func()
 	leftoverGone       func() bool
+	stuckBox           *qt.QMessageBox
 
 	rigMu  sync.Mutex
 	rigMgr *rig.Manager
@@ -920,6 +922,7 @@ func (a *App) runRadioConnect(picker *ardopConnectDialog) {
 			a.sessionKillModem = nil
 			if a.leftoverGone != nil && a.leftoverGone() {
 				a.leftoverStop = nil
+				a.leftoverKill = nil
 				a.leftoverGone = nil
 			}
 			a.sessionStopModem = nil
@@ -997,24 +1000,16 @@ func (a *App) runARDOPSession(ctx context.Context, cfg config.Config, store *mai
 			if exitErr != nil {
 				a.closeFlags.NoteExit(gen)
 			}
-			logf("The radio may still be transmitting. Check the radio and turn it off if needed.")
-			if !a.isClosing() {
-				mainthread.Start(func() {
-					dlg.warnStuckTransmit()
-				})
-			}
+			logf(session.StuckTransmitWarning())
+			a.showSessionStuck(dlg)
 			if err == nil {
 				err = errors.Join(unkeyErr, exitErr)
 			}
 		}
 		if managed.Launched() && !managed.ProcessGone() {
 			a.noteExitFailure(gen)
-			a.rememberLeftover(func() error { return managed.Stop() }, managed.ProcessGone)
-			if !a.isClosing() {
-				mainthread.Start(func() {
-					dlg.warnStuckTransmit()
-				})
-			}
+			a.rememberLeftover(func() error { return managed.Stop() }, func() { _ = managed.KillProcess() }, managed.ProcessGone)
+			a.showSessionStuck(dlg)
 		}
 	}()
 	a.sessionMu.Lock()
@@ -1092,24 +1087,16 @@ func (a *App) runIonLinkSession(ctx context.Context, cfg config.Config, store *m
 			if exitErr != nil {
 				a.closeFlags.NoteExit(gen)
 			}
-			logf("The radio may still be transmitting. Check the radio and turn it off if needed.")
-			if !a.isClosing() {
-				mainthread.Start(func() {
-					dlg.warnStuckTransmit()
-				})
-			}
+			logf(session.StuckTransmitWarning())
+			a.showSessionStuck(dlg)
 			if err == nil {
 				err = errors.Join(unkeyErr, exitErr)
 			}
 		}
 		if dialer.Started() && !dialer.ProcessGone() {
 			a.noteExitFailure(gen)
-			a.rememberLeftover(func() error { return dialer.Close() }, dialer.ProcessGone)
-			if !a.isClosing() {
-				mainthread.Start(func() {
-					dlg.warnStuckTransmit()
-				})
-			}
+			a.rememberLeftover(func() error { return dialer.Close() }, func() { _ = dialer.KillProcess() }, dialer.ProcessGone)
+			a.showSessionStuck(dlg)
 		}
 	}()
 	a.sessionMu.Lock()
@@ -1280,8 +1267,6 @@ func (a *App) stopIdleTelemetry() {
 
 const closeCap = 25 * time.Second
 
-const stuckTransmitClose = "The radio may still be transmitting. Check the radio and turn it off if needed."
-
 func (a *App) isClosing() bool {
 	a.sessionMu.Lock()
 	defer a.sessionMu.Unlock()
@@ -1298,11 +1283,35 @@ func (a *App) noteExitFailure(gen uint64) {
 	a.closeFlags.NoteExit(gen)
 }
 
-func (a *App) rememberLeftover(stop func() error, gone func() bool) {
+func (a *App) rememberLeftover(stop func() error, kill func(), gone func() bool) {
 	a.sessionMu.Lock()
 	a.leftoverStop = stop
+	a.leftoverKill = kill
 	a.leftoverGone = gone
 	a.sessionMu.Unlock()
+}
+
+func (a *App) showSessionStuck(dlg *sessionDialog) {
+	if a.isClosing() || dlg == nil {
+		return
+	}
+	mainthread.Start(func() {
+		if a.isClosing() || dlg.stuckShown {
+			return
+		}
+		dlg.stuckShown = true
+		if dlg.closed {
+			box := qt.NewQMessageBox(a.window.QWidget)
+			box.SetIcon(qt.QMessageBox__Warning)
+			box.SetWindowTitle("Radio")
+			box.SetText(session.StuckTransmitWarning())
+			box.SetModal(false)
+			box.Show()
+			a.stuckBox = box
+			return
+		}
+		dlg.warnStuckTransmit()
+	})
 }
 
 func (a *App) leftoverAlive() bool {
@@ -1314,23 +1323,24 @@ func (a *App) leftoverAlive() bool {
 
 func (a *App) prepareRadioSession() bool {
 	a.sessionMu.Lock()
-	stop := a.leftoverStop
+	kill := a.leftoverKill
 	gone := a.leftoverGone
 	a.sessionMu.Unlock()
 	if gone == nil || gone() {
 		return true
 	}
-	if stop != nil {
-		_ = stop()
+	if kill != nil {
+		kill()
 	}
 	if gone() {
 		a.sessionMu.Lock()
 		a.leftoverStop = nil
+		a.leftoverKill = nil
 		a.leftoverGone = nil
 		a.sessionMu.Unlock()
 		return true
 	}
-	a.errorBox("Connect", "The radio may still be transmitting. Check the radio and turn it off if needed.")
+	a.errorBox("Connect", session.StuckTransmitWarning())
 	return false
 }
 
@@ -1397,7 +1407,7 @@ func (a *App) finishClose() {
 				cancel()
 			}
 		}
-		warn = unkeyFailed || skipped || !exited
+		warn = unkeyFailed || skipped || !exited || a.closeFlags.Warn() || a.leftoverAlive()
 	} else {
 		warn = a.closeFlags.Warn()
 		if a.leftoverAlive() {
@@ -1417,7 +1427,7 @@ func (a *App) finishClose() {
 func (a *App) showStuckTransmitClose() {
 	done := make(chan struct{})
 	mainthread.Start(func() {
-		qt.QMessageBox_Warning(a.window.QWidget, "Radio", stuckTransmitClose)
+		qt.QMessageBox_Warning(a.window.QWidget, "Radio", session.StuckTransmitWarning())
 		close(done)
 	})
 	<-done

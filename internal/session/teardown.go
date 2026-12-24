@@ -2,7 +2,7 @@ package session
 
 import (
 	"errors"
-	"fmt"
+	"time"
 
 	"github.com/e14tech/hammail/internal/rig"
 )
@@ -46,16 +46,13 @@ func confirmGardopExit(managed *ManagedARDOP, launched bool, stopErr error) erro
 	if managed == nil || !launched {
 		return nil
 	}
-	if stopErr == nil && managed.ProcessGone() {
+	if managed.ProcessGone() {
 		return nil
 	}
 	_ = managed.KillProcess()
-	stopErr = managed.Stop()
-	if stopErr == nil && managed.ProcessGone() {
+	managed.WaitExit(2 * time.Second)
+	if managed.ProcessGone() {
 		return nil
-	}
-	if stopErr != nil {
-		return fmt.Errorf("%w: %v", ErrExitUnconfirmed, stopErr)
 	}
 	return ErrExitUnconfirmed
 }
@@ -84,16 +81,13 @@ func confirmIonLinkExit(dialer *IonLinkDialer, stopErr error) error {
 	if dialer == nil || !dialer.Started() {
 		return nil
 	}
-	if stopErr == nil && dialer.ProcessGone() {
+	if dialer.ProcessGone() {
 		return nil
 	}
 	_ = dialer.KillProcess()
-	stopErr = dialer.Close()
-	if stopErr == nil && dialer.ProcessGone() {
+	dialer.WaitExit(2 * time.Second)
+	if dialer.ProcessGone() {
 		return nil
-	}
-	if stopErr != nil {
-		return fmt.Errorf("%w: %v", ErrExitUnconfirmed, stopErr)
 	}
 	return ErrExitUnconfirmed
 }

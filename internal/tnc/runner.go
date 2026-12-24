@@ -239,6 +239,9 @@ func (p *Process) Stderr() []string {
 
 // Stop sends SIGTERM, then SIGKILL if the process does not exit.
 func (p *Process) Stop() error {
+	if p != nil && p.Exited() {
+		return nil
+	}
 	if stopHook != nil {
 		return stopHook(p)
 	}
@@ -259,9 +262,27 @@ func (p *Process) Stop() error {
 		return err
 	}
 	<-p.stopDone
+	if p.Exited() {
+		return nil
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.stopErr
+}
+
+// WaitExit waits up to d for the process to exit.
+func (p *Process) WaitExit(d time.Duration) bool {
+	if p == nil || p.Exited() {
+		return true
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-p.exited:
+		return true
+	case <-timer.C:
+		return p.Exited()
+	}
 }
 
 func (p *Process) stopOnce() error {
