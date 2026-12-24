@@ -25,6 +25,7 @@ type sessionDialog struct {
 	closed     bool
 	stuckShown bool
 	errShown   bool
+	completed  bool
 }
 
 func newSessionDialog(parent *qt.QWidget, cancel context.CancelFunc) *sessionDialog {
@@ -68,7 +69,9 @@ func newSessionDialog(parent *qt.QWidget, cancel context.CancelFunc) *sessionDia
 			return
 		}
 		d.abort.SetEnabled(false)
-		d.status.SetText("Aborting...")
+		if !d.errShown && !d.stuckShown && !d.completed {
+			d.status.SetText("Aborting...")
+		}
 		if d.cancel != nil {
 			d.cancel()
 		}
@@ -120,6 +123,7 @@ func (d *sessionDialog) apply(ev session.Event) {
 			d.progress.SetValue(ev.BytesTransferred)
 		}
 	case session.KindCompleted:
+		d.completed = true
 		d.status.SetText(ev.Message)
 		d.progress.SetRange(0, 1)
 		d.progress.SetValue(1)
