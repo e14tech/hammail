@@ -22,6 +22,7 @@ type tncConn struct {
 	dataOut  chan<- []byte
 	dataIn   <-chan []byte
 	eofChan  chan struct{}
+	closed   <-chan struct{}
 	ctrlIn   *broadcaster
 	isTCP    bool
 	onClose  []func() error
@@ -53,7 +54,21 @@ func (conn *tncConn) Read(p []byte) (int, error) {
 		return 0, nil
 	}
 
-	data, ok := <-conn.dataIn
+	var data []byte
+	var ok bool
+	// eof() closes dataIn and eofChan together, and closed can race those
+	// closes. A closed dataIn already returns EOF after queued frames are
+	// drained, so Read must not treat eofChan or closed as the end while
+	// frames are still waiting.
+	select {
+	case data, ok = <-conn.dataIn:
+	case <-conn.closed:
+		select {
+		case data, ok = <-conn.dataIn:
+		default:
+			return 0, ErrTNCClosed
+		}
+	}
 	if !ok {
 		return 0, io.EOF
 	}
@@ -108,7 +123,7 @@ L:
 			return 0, fmt.Errorf("CRC failure")
 		}
 
-		if err := sendDataFrame(conn.dataOut, buf.Bytes()); err != nil {
+		if err := sendDataFrame(conn.dataOut, buf.Bytes(), conn.closed); err != nil {
 			return 0, err
 		}
 		conn.mu.Lock()
@@ -116,7 +131,10 @@ L:
 		conn.mu.Unlock()
 		for {
 			select {
-			case msg := <-r.Msgs():
+			case msg, ok := <-r.Msgs():
+				if !ok {
+					return 0, ErrTNCClosed
+				}
 				if msg.cmd == cmdBuffer {
 					conn.flushLock.Lock()
 					break L // Wait until we get a buffer update before returning
@@ -128,6 +146,8 @@ L:
 				}
 			case <-conn.eofChan:
 				return n, io.EOF
+			case <-conn.closed:
+				return 0, ErrTNCClosed
 			}
 		}
 	}
@@ -141,6 +161,9 @@ func (conn *tncConn) Flush() error {
 		return nil
 	case <-conn.eofChan:
 		return io.EOF
+	case <-conn.closed:
+		conn.flushLock.Unlock()
+		return ErrTNCClosed
 	}
 }
 
@@ -177,13 +200,16 @@ func (conn *tncConn) Close() error {
 	// }
 	select {
 	case <-conn.flushLock.WaitChan():
+	case <-conn.closed:
+		conn.flushLock.Unlock()
+		return ErrTNCClosed
 	case <-time.After(flushAndCloseTimeout):
 	}
 
 	r := conn.ctrlIn.Listen()
 	defer r.Close()
 
-	if err := sendCtrlFrame(conn.ctrlOut, string(cmdDisconnect)); err != nil {
+	if err := sendCtrlFrame(conn.ctrlOut, string(cmdDisconnect), conn.closed); err != nil {
 		return err
 	}
 	timeout := time.After(flushAndCloseTimeout)
@@ -198,8 +224,10 @@ func (conn *tncConn) Close() error {
 				// The control loop have already closed the data connection
 				return nil
 			}
+		case <-conn.closed:
+			return ErrTNCClosed
 		case <-timeout:
-			_ = sendCtrlFrame(conn.ctrlOut, string(cmdAbort))
+			_ = sendCtrlFrame(conn.ctrlOut, string(cmdAbort), conn.closed)
 			return ErrDisconnectTimeout
 		}
 	}
@@ -213,7 +241,7 @@ func (conn *tncConn) TxBufferLen() int {
 	return conn.buffer
 }
 
-func sendCtrlFrame(ch chan<- string, s string) (err error) {
+func sendCtrlFrame(ch chan<- string, s string, closed <-chan struct{}) (err error) {
 	if ch == nil {
 		return ErrTNCClosed
 	}
@@ -222,11 +250,15 @@ func sendCtrlFrame(ch chan<- string, s string) (err error) {
 			err = ErrTNCClosed
 		}
 	}()
-	ch <- s
-	return nil
+	select {
+	case ch <- s:
+		return nil
+	case <-closed:
+		return ErrTNCClosed
+	}
 }
 
-func sendDataFrame(ch chan<- []byte, p []byte) (err error) {
+func sendDataFrame(ch chan<- []byte, p []byte, closed <-chan struct{}) (err error) {
 	if ch == nil {
 		return ErrTNCClosed
 	}
@@ -235,8 +267,12 @@ func sendDataFrame(ch chan<- []byte, p []byte) (err error) {
 			err = ErrTNCClosed
 		}
 	}()
-	ch <- p
-	return nil
+	select {
+	case ch <- p:
+		return nil
+	case <-closed:
+		return ErrTNCClosed
+	}
 }
 
 func (conn *tncConn) updateBuffer(b int) {

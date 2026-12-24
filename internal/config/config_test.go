@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -57,6 +58,9 @@ func TestLoadMissingFileReturnsDefaults(t *testing.T) {
 	}
 	if cfg.GardopPath != DefaultGardopPath {
 		t.Errorf("GardopPath = %q, want %q", cfg.GardopPath, DefaultGardopPath)
+	}
+	if !cfg.IonLinkManaged {
+		t.Error("new configs should auto-launch ionlink")
 	}
 	if got := cfg.CMSAddress(); got != DefaultCMSAddress {
 		t.Errorf("CMSAddress = %q, want %q", got, DefaultCMSAddress)
@@ -152,8 +156,8 @@ func TestSaveLoadRoundTripAndPermissions(t *testing.T) {
 	if got.GardopRXDevice != "USB" || got.GardopTXDevice != "USB" {
 		t.Errorf("gardop devices = %q %q", got.GardopRXDevice, got.GardopTXDevice)
 	}
-	if got.GardopRig != "flrig" || got.GardopRigAddr != "127.0.0.1:12345" {
-		t.Errorf("gardop rig = %q %q", got.GardopRig, got.GardopRigAddr)
+	if got.GardopRig != DefaultGardopRig || got.GardopRigAddr != "" {
+		t.Errorf("migrated gardop rig = %q %q, want none", got.GardopRig, got.GardopRigAddr)
 	}
 	if got.GardopTXDelayMs != 150 {
 		t.Errorf("GardopTXDelayMs = %d", got.GardopTXDelayMs)
@@ -167,8 +171,8 @@ func TestSaveLoadRoundTripAndPermissions(t *testing.T) {
 	if got.IonLinkBandwidth != "500" || got.IonLinkBandwidthHz() != 500 {
 		t.Errorf("IonLinkBandwidth = %q", got.IonLinkBandwidth)
 	}
-	if !got.IonLinkManaged {
-		t.Error("expected IonLink managed launch")
+	if got.IonLinkManaged {
+		t.Error("ionlink_managed should not be written back")
 	}
 	if got.IonLinkPath != "/usr/local/bin/ionlink" {
 		t.Errorf("IonLinkPath = %q", got.IonLinkPath)
@@ -225,6 +229,13 @@ func TestAudioDeviceConfigRoundTripAndLegacyValues(t *testing.T) {
 	}
 	if got.IonLinkInDev != "" || got.IonLinkOutDev != "" {
 		t.Fatalf("default ionlink devices = %q %q", got.IonLinkInDev, got.IonLinkOutDev)
+	}
+	if !got.RadioAudioSplit() {
+		t.Fatal("a bare gardop index must stay visible as a split until the user picks a device")
+	}
+	shared := got.SetSharedRadioAudio("USB Audio Codec", "USB Audio Codec")
+	if shared.RadioAudioSplit() {
+		t.Fatal("picking one device should resolve the split")
 	}
 }
 
@@ -311,6 +322,9 @@ func TestMigrateV03ConfigFillsIonLinkAndGardopDefaults(t *testing.T) {
 	}
 	if !got.ManagedGardop() {
 		t.Error("v0.3 config should use managed gardop")
+	}
+	if got.IonLinkManaged {
+		t.Error("existing configs without ionlink_managed should keep auto-launch off")
 	}
 }
 
@@ -533,5 +547,219 @@ func TestValidateManagedHamlibRequiresModel(t *testing.T) {
 	cfg.RigModel = 3073
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate: %v", err)
+	}
+}
+
+func TestMigrateGardopRigIntoRigControl(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+
+	blankRigctld := []byte(`{
+  "callsign": "N0CALL",
+  "gardop_rig": "rigctld",
+  "rig_mode": "hamlib-managed",
+  "rig_model": 3073,
+  "rigctld_port": 4532
+}
+`)
+	if err := os.WriteFile(path, blankRigctld, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom managed: %v", err)
+	}
+	if got.RigMode != RigModeHamlibManaged || !got.RigPTT {
+		t.Fatalf("managed migration = mode %q ptt %v", got.RigMode, got.RigPTT)
+	}
+	if got.GardopRig != DefaultGardopRig {
+		t.Fatalf("gardop_rig = %q, want none after migration", got.GardopRig)
+	}
+
+	legacyFlrig := []byte(`{
+  "callsign": "N0CALL",
+  "gardop_rig": "flrig",
+  "gardop_rig_addr": "127.0.0.1:12345"
+}
+`)
+	if err := os.WriteFile(path, legacyFlrig, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err = LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom flrig: %v", err)
+	}
+	if got.RigMode != RigModeXMLRPC || got.RigAddress != "http://127.0.0.1:12345" || !got.RigPTT {
+		t.Fatalf("flrig migration = %+v", got)
+	}
+
+	legacyXMLRPC := []byte(`{
+  "callsign": "N0CALL",
+  "gardop_rig": "xmlrpc"
+}
+`)
+	if err := os.WriteFile(path, legacyXMLRPC, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err = LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom xmlrpc: %v", err)
+	}
+	if got.RigMode != RigModeXMLRPC || got.RigAddress != DefaultXMLRPCAddress || !got.RigPTT {
+		t.Fatalf("xmlrpc migration = %+v", got)
+	}
+}
+
+func TestMigrateRadioAudioSharesLoneDeviceAndKeepsSplit(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	lone := []byte(`{
+  "callsign": "N0CALL",
+  "gardop_rx_device": "USB Audio Codec",
+  "gardop_tx_device": "USB Audio Codec"
+}
+`)
+	if err := os.WriteFile(path, lone, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom lone: %v", err)
+	}
+	if got.IonLinkInDev != "USB Audio Codec" || got.IonLinkOutDev != "USB Audio Codec" {
+		t.Fatalf("shared audio = %q %q", got.IonLinkInDev, got.IonLinkOutDev)
+	}
+
+	split := []byte(`{
+  "callsign": "N0CALL",
+  "gardop_rx_device": "SignaLink USB",
+  "gardop_tx_device": "SignaLink USB",
+  "ionlink_in_dev": "Built-in Microphone",
+  "ionlink_out_dev": "Built-in Speakers"
+}
+`)
+	if err := os.WriteFile(path, split, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err = LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom split: %v", err)
+	}
+	if got.GardopRXDevice != "SignaLink USB" || got.IonLinkInDev != "Built-in Microphone" {
+		t.Fatalf("split capture = %q %q", got.GardopRXDevice, got.IonLinkInDev)
+	}
+	if !got.RadioAudioSplit() {
+		t.Fatal("expected split radio audio to stay visible")
+	}
+}
+
+func TestApplySettingsWindowPreservesHiddenKeys(t *testing.T) {
+	saved := Config{
+		Callsign:         "N0CALL",
+		Password:         "pw",
+		GardopPath:       "/opt/gardop",
+		GardopAudio:      "nosound",
+		GardopTXDelayMs:  175,
+		GardopStatusAddr: "127.0.0.1:8517",
+		ARDOPAddress:     "127.0.0.1:8515",
+		ARDOPBandwidth:   "500MAX",
+		ARDOPCWID:        true,
+		IonLinkPath:      "/opt/ionlink",
+		IonLinkAddress:   "127.0.0.1:8300",
+		IonLinkBandwidth: "500",
+		IonLinkManaged:   false,
+		IonLinkFlags:     "--sim",
+		GardopRXDevice:   "USB",
+		IonLinkInDev:     "USB",
+	}.Normalize()
+	window := Config{
+		Callsign:       "N0CALL",
+		Password:       "pw",
+		GardopRXDevice: "USB",
+		GardopTXDevice: "USB",
+		IonLinkInDev:   "USB",
+		IonLinkOutDev:  "USB",
+		RigMode:        RigModeNone,
+		PropEngine:     PropEngineBuiltin,
+	}
+	got := ApplySettingsWindow(saved, window)
+	if got.GardopPath != "/opt/gardop" || got.GardopAudio != "nosound" || got.GardopTXDelayMs != 175 {
+		t.Fatalf("hidden gardop keys = %+v", got)
+	}
+	if got.GardopStatusAddr != "127.0.0.1:8517" || got.ARDOPCWID != true || got.ARDOPBandwidth != "500MAX" {
+		t.Fatalf("hidden ARDOP keys = %+v", got)
+	}
+	if got.IonLinkPath != "/opt/ionlink" || got.IonLinkManaged || got.IonLinkFlags != "--sim" || got.IonLinkBandwidth != "500" {
+		t.Fatalf("hidden ionlink keys = %+v", got)
+	}
+}
+
+func TestConfigUpgradeUnknownGardopRigAndDefaultAudio(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	unknown := []byte(`{
+  "callsign": "N0CALL",
+  "gardop_rig": "mystery",
+  "rig_mode": "none",
+  "ionlink_managed": false,
+  "gardop_rx_device": "USB Audio Codec",
+  "ionlink_in_dev": "Built-in Microphone"
+}
+`)
+	if err := os.WriteFile(path, unknown, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom: %v", err)
+	}
+	if got.RigPTT {
+		t.Fatal("unknown gardop_rig must not turn PTT via rig on")
+	}
+	if got.RigMode != RigModeNone {
+		t.Fatalf("RigMode = %q", got.RigMode)
+	}
+	if !got.RadioAudioSplit() {
+		t.Fatal("split audio should stay split on load")
+	}
+
+	got.GardopRXDevice = ""
+	got.GardopTXDevice = ""
+	got.IonLinkInDev = ""
+	got.IonLinkOutDev = ""
+	if err := got.SaveTo(path); err != nil {
+		t.Fatalf("SaveTo: %v", err)
+	}
+	reloaded, err := LoadFrom(path)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if reloaded.GardopRXDevice != "" || reloaded.IonLinkInDev != "" {
+		t.Fatalf("Default did not survive save and reload: %q %q", reloaded.GardopRXDevice, reloaded.IonLinkInDev)
+	}
+}
+
+func TestLoadExistingIonLinkManagedTrue(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, []byte(`{"callsign":"N0CALL","ionlink_managed":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom: %v", err)
+	}
+	if !got.IonLinkManaged {
+		t.Fatal("saved ionlink_managed true should stay on")
+	}
+	if err := got.SaveTo(path); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "ionlink_managed") {
+		t.Fatalf("ionlink_managed should not be written: %s", raw)
 	}
 }

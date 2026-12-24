@@ -3,6 +3,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime"
 	"strings"
@@ -55,14 +56,27 @@ type App struct {
 	currentMID    string
 	messages      []mailstore.Summary
 
-	sessionMu     sync.Mutex
-	sessionCancel context.CancelFunc
-	sessionDlg    *sessionDialog
-	managedStop   func()
-	connectPicker *ardopConnectDialog
-	tncHub        *telemetry.Hub
-	tncPopout     *tncMonitorWindow
-	statusCancel  context.CancelFunc
+	sessionMu          sync.Mutex
+	sessionCancel      context.CancelFunc
+	sessionDone        chan struct{}
+	sessionDlg         *sessionDialog
+	managedStop        func()
+	connectPicker      *ardopConnectDialog
+	tncHub             *telemetry.Hub
+	tncPopout          *tncMonitorWindow
+	statusCancel       context.CancelFunc
+	closingApp         bool
+	allowClose         bool
+	sessionRig         rig.Controller
+	sessionNeedsUnkey  bool
+	sessionConfirmExit func() bool
+	sessionKillModem   func()
+	sessionStopModem   func() error
+	sessionGen         uint64
+	closeFlags         session.CloseFlags
+	leftoverKill       func()
+	leftoverGone       func() bool
+	stuckBox           *qt.QMessageBox
 
 	rigMu  sync.Mutex
 	rigMgr *rig.Manager
@@ -204,9 +218,39 @@ func (a *App) build() {
 	a.window.SetStatusBar(a.status)
 	a.status.ShowMessage("Ready")
 	a.window.OnCloseEvent(func(super func(event *qt.QCloseEvent), event *qt.QCloseEvent) {
-		a.shutdownSession()
-		a.stopManagedRig()
-		super(event)
+		if a.allowClose {
+			a.stopManagedRig()
+			super(event)
+			return
+		}
+		if a.isClosing() {
+			event.Ignore()
+			return
+		}
+		a.sessionMu.Lock()
+		running := a.sessionCancel != nil
+		a.sessionMu.Unlock()
+		if !running {
+			if a.leftoverAlive() {
+				event.Ignore()
+				a.sessionMu.Lock()
+				a.closingApp = true
+				a.sessionMu.Unlock()
+				a.status.ShowMessage("Closing, releasing the radio")
+				go a.finishClose()
+				return
+			}
+			a.stopIdleTelemetry()
+			a.stopManagedRig()
+			super(event)
+			return
+		}
+		event.Ignore()
+		a.sessionMu.Lock()
+		a.closingApp = true
+		a.sessionMu.Unlock()
+		a.status.ShowMessage("Closing, releasing the radio")
+		go a.finishClose()
 	})
 }
 
@@ -662,6 +706,9 @@ func (a *App) openSettings() {
 }
 
 func (a *App) connectTelnet() {
+	if a.isClosing() {
+		return
+	}
 	a.sessionMu.Lock()
 	running := a.sessionCancel != nil
 	a.sessionMu.Unlock()
@@ -686,8 +733,17 @@ func (a *App) connectTelnet() {
 	if dlg.monitor != nil {
 		dlg.monitor.root.SetVisible(false)
 	}
+	done := make(chan struct{})
+	var gen uint64
+	if a.leftoverAlive() {
+		gen = a.closeFlags.BeginKeepExit()
+	} else {
+		gen = a.closeFlags.Begin()
+	}
 	a.sessionMu.Lock()
+	a.sessionGen = gen
 	a.sessionCancel = cancel
+	a.sessionDone = done
 	a.sessionDlg = dlg
 	a.sessionMu.Unlock()
 	a.setConnectEnabled(false)
@@ -696,25 +752,20 @@ func (a *App) connectTelnet() {
 	cfg := a.cfg
 	store := a.store
 	go func() {
-		_, err := session.Run(ctx, session.Options{
-			Callsign:   cfg.Callsign,
-			Password:   cfg.Password,
-			GridSquare: cfg.GridSquare,
-			Mailbox:    store,
-			Dialer:     session.TelnetDialer{},
-			Address:    cfg.CMSAddress(),
-			Master:     true,
-			OnEvent: func(ev session.Event) {
-				mainthread.Start(func() {
-					dlg.apply(ev)
-				})
-			},
-		})
+		defer close(done)
+		_, err := session.Run(ctx, session.TelnetConnectOptions(cfg, store, func(ev session.Event) {
+			mainthread.Start(func() {
+				dlg.apply(ev)
+			})
+		}))
 		mainthread.Start(func() {
 			a.sessionMu.Lock()
 			a.sessionCancel = nil
+			a.sessionDone = nil
 			a.sessionMu.Unlock()
-			a.setConnectEnabled(true)
+			if !a.isClosing() {
+				a.setConnectEnabled(true)
+			}
 			dlg.finish(err)
 			a.refresh()
 		})
@@ -722,6 +773,9 @@ func (a *App) connectTelnet() {
 }
 
 func (a *App) connectRadio(transport string) {
+	if a.isClosing() {
+		return
+	}
 	a.sessionMu.Lock()
 	running := a.sessionCancel != nil
 	a.sessionMu.Unlock()
@@ -751,7 +805,9 @@ func (a *App) ensureRadioPicker(transport string) *ardopConnectDialog {
 		a.connectPicker = newARDOPConnectDialog(a.window.QWidget, a.cfg, transport)
 		a.connectPicker.onPopOut = a.showTNCMonitorPopout
 	} else {
+		a.connectPicker.cfg = a.cfg
 		a.connectPicker.transport.SetCurrentText(transportLabelFor(transport, a.cfg))
+		a.connectPicker.reloadBandwidthChoices()
 	}
 	a.connectPicker.onPopOut = a.showTNCMonitorPopout
 	return a.connectPicker
@@ -761,8 +817,18 @@ func (a *App) runRadioConnect(picker *ardopConnectDialog) {
 	if picker.Exec() != int(qt.QDialog__Accepted) {
 		return
 	}
+	if a.isClosing() {
+		return
+	}
+	if !a.prepareRadioSession() {
+		return
+	}
 	target, err := picker.target()
 	if err != nil {
+		a.errorBox("Connect", err.Error())
+		return
+	}
+	if err := a.saveConnectBandwidth(target); err != nil {
 		a.errorBox("Connect", err.Error())
 		return
 	}
@@ -771,12 +837,19 @@ func (a *App) runRadioConnect(picker *ardopConnectDialog) {
 	ctx, cancel := context.WithCancel(context.Background())
 	dlg := newSessionDialog(a.window.QWidget, cancel)
 	dlg.onClosed = func() {
+		if a.isClosing() || dlg.stuckShown {
+			return
+		}
 		if shouldReopenConnectPicker(true, pickerSessionErr(dlg.failed)) {
 			a.runRadioConnect(picker)
 		}
 	}
+	done := make(chan struct{})
+	gen := a.closeFlags.Begin()
 	a.sessionMu.Lock()
+	a.sessionGen = gen
 	a.sessionCancel = cancel
+	a.sessionDone = done
 	a.sessionDlg = dlg
 	a.sessionMu.Unlock()
 	a.setConnectEnabled(false)
@@ -785,6 +858,7 @@ func (a *App) runRadioConnect(picker *ardopConnectDialog) {
 	cfg := a.cfg
 	store := a.store
 	go func() {
+		defer close(done)
 		var controller rig.Controller = rig.Noop{}
 		if cfg.RigEnabled() {
 			if cfg.ManagedHamlib() {
@@ -792,8 +866,11 @@ func (a *App) runRadioConnect(picker *ardopConnectDialog) {
 					mainthread.Start(func() {
 						a.sessionMu.Lock()
 						a.sessionCancel = nil
+						a.sessionDone = nil
 						a.sessionMu.Unlock()
-						a.setConnectEnabled(true)
+						if !a.isClosing() {
+							a.setConnectEnabled(true)
+						}
 						dlg.finish(startErr)
 						a.refresh()
 					})
@@ -805,8 +882,11 @@ func (a *App) runRadioConnect(picker *ardopConnectDialog) {
 				mainthread.Start(func() {
 					a.sessionMu.Lock()
 					a.sessionCancel = nil
+					a.sessionDone = nil
 					a.sessionMu.Unlock()
-					a.setConnectEnabled(true)
+					if !a.isClosing() {
+						a.setConnectEnabled(true)
+					}
 					dlg.finish(openErr)
 					a.refresh()
 				})
@@ -833,73 +913,156 @@ func (a *App) runRadioConnect(picker *ardopConnectDialog) {
 		mainthread.Start(func() {
 			a.sessionMu.Lock()
 			a.sessionCancel = nil
+			a.sessionDone = nil
 			a.managedStop = nil
+			a.sessionRig = nil
+			a.sessionNeedsUnkey = false
+			a.sessionConfirmExit = nil
+			a.sessionKillModem = nil
+			if a.leftoverGone != nil && a.leftoverGone() {
+				a.leftoverKill = nil
+				a.leftoverGone = nil
+			}
+			a.sessionStopModem = nil
 			a.sessionMu.Unlock()
-			a.setConnectEnabled(true)
+			if !a.isClosing() {
+				a.setConnectEnabled(true)
+			}
 			dlg.finish(runErr)
 			a.refresh()
 		})
 	}()
 }
 
-func (a *App) runARDOPSession(ctx context.Context, cfg config.Config, store *mailstore.Store, controller rig.Controller, target ardopTarget, dlg *sessionDialog, logf func(string)) error {
-	managed := session.ManagedARDOPFromConfig(cfg, logf)
-	managed.Enabled = true
-	managed.OnEvent = a.handleTNCEvent
-	if err := managed.Start(ctx); err != nil {
+func (a *App) saveConnectBandwidth(target ardopTarget) error {
+	next := a.cfg
+	switch target.Transport {
+	case config.TransportIonLink:
+		if target.Bandwidth != "" {
+			next.IonLinkBandwidth = target.Bandwidth
+		}
+	default:
+		if target.Bandwidth != "" {
+			next.ARDOPBandwidth = target.Bandwidth
+		}
+	}
+	next = next.Normalize()
+	if next.ARDOPBandwidth == a.cfg.ARDOPBandwidth && next.IonLinkBandwidth == a.cfg.IonLinkBandwidth {
+		return nil
+	}
+	if err := next.Save(); err != nil {
 		return err
 	}
-	defer managed.Stop()
+	a.cfg = next
+	if a.connectPicker != nil {
+		a.connectPicker.cfg = next
+	}
+	return nil
+}
 
+func (a *App) runARDOPSession(ctx context.Context, cfg config.Config, store *mailstore.Store, controller rig.Controller, target ardopTarget, dlg *sessionDialog, logf func(string)) (err error) {
+	decision, err := session.DecideGardopLaunch(cfg)
+	if err != nil {
+		return err
+	}
+	plan := session.PlanRadioKeying(cfg, config.TransportARDOP, decision.Launch, false)
+	managed := session.ManagedARDOPFromConfig(cfg, logf)
+	managed.Enabled = true
+	managed.Decision = decision
+	managed.Decided = true
+	managed.Rig = plan.GardopRig
+	managed.RigAddr = plan.GardopAddr
+	managed.OnEvent = a.handleTNCEvent
 	dialer := &session.ARDOPDialer{
 		Addr:       cfg.ARDOPAddress,
 		MyCall:     cfg.Callsign,
 		GridSquare: cfg.GridSquare,
-		Bandwidth:  cfg.ARDOPBandwidth,
+		Bandwidth:  target.Bandwidth,
 		CWID:       cfg.ARDOPCWID,
 		Rig:        controller,
 		DialHz:     int64(target.DialKHz*1000 + 0.5),
-		PTTViaRig:  cfg.RigPTT && cfg.RigEnabled(),
+		PTTViaRig:  plan.HamMailKeys,
+		FaultUnkey: plan.ModemKeys && session.RigPTTActive(cfg),
 		OnLog:      logf,
 	}
-	defer dialer.Close()
+	needUnkey := func() bool {
+		return session.NeedFinalUnkey(cfg, config.TransportARDOP, managed.Launched(), plan)
+	}
+	defer func() {
+		gen := a.sessionGeneration()
+		unkeyErr, exitErr := session.FinishARDOPSessionParts(needUnkey(), dialer, managed)
+		if unkeyErr != nil || exitErr != nil {
+			if unkeyErr != nil {
+				a.closeFlags.NoteUnkey(gen)
+			}
+			if exitErr != nil {
+				a.closeFlags.NoteExit(gen)
+			}
+			logf(session.StuckTransmitWarning())
+			a.showSessionStuck(dlg)
+			if err == nil {
+				err = errors.Join(unkeyErr, exitErr)
+			}
+		}
+		if managed.Launched() && !managed.ProcessGone() {
+			a.noteExitFailure(gen)
+			a.rememberLeftover(func() { _ = managed.KillProcess() }, managed.ProcessGone)
+			a.showSessionStuck(dlg)
+		}
+	}()
 	a.sessionMu.Lock()
-	// Window-close cancels the session first, then closes the TNC. gardop is
-	// stopped afterwards by the deferred managed.Stop.
-	a.managedStop = func() { _ = dialer.Close() }
+	a.sessionRig = controller
+	a.sessionNeedsUnkey = session.NeedFinalUnkey(cfg, config.TransportARDOP, decision.Launch, plan)
+	a.sessionConfirmExit = managed.ProcessGone
+	a.sessionKillModem = func() { _ = managed.KillProcess() }
+	a.sessionStopModem = func() error { return managed.Stop() }
+	a.managedStop = func() { _ = session.StopARDOPModem(dialer, managed) }
 	a.sessionMu.Unlock()
+	if err := managed.Start(ctx); err != nil {
+		return err
+	}
+	a.sessionMu.Lock()
+	a.sessionNeedsUnkey = needUnkey()
+	a.sessionMu.Unlock()
+	logf(plan.Summary)
 
-	_, err := session.Run(ctx, session.Options{
-		Callsign:   cfg.Callsign,
-		Password:   cfg.Password,
-		GridSquare: cfg.GridSquare,
-		Mailbox:    store,
-		Dialer:     dialer,
-		Address:    cfg.ARDOPAddress,
-		TargetCall: target.Callsign,
-		Master:     true,
-		OnEvent: func(ev session.Event) {
-			mainthread.Start(func() {
-				dlg.apply(ev)
-			})
-		},
-	})
+	_, err = session.Run(ctx, session.ARDOPConnectOptions(cfg, store, dialer, target.Callsign, func(ev session.Event) {
+		mainthread.Start(func() {
+			dlg.apply(ev)
+		})
+	}))
 	return err
 }
 
-func (a *App) runIonLinkSession(ctx context.Context, cfg config.Config, store *mailstore.Store, controller rig.Controller, target ardopTarget, dlg *sessionDialog, logf func(string)) error {
+func (a *App) runIonLinkSession(ctx context.Context, cfg config.Config, store *mailstore.Store, controller rig.Controller, target ardopTarget, dlg *sessionDialog, logf func(string)) (err error) {
+	supportsRigctld := false
+	if path, err := session.ResolveIonLinkBinary(cfg.IonLinkPath); err == nil {
+		supportsRigctld = session.IonLinkSupportsRigctld(path)
+	}
+	decision, err := session.DecideIonLinkLaunch(cfg)
+	if err != nil {
+		return err
+	}
+	plan := session.PlanRadioKeying(cfg, config.TransportIonLink, decision.Launch, supportsRigctld)
+	logf(plan.Summary)
+
 	dialer := &session.IonLinkDialer{
-		Addr:       cfg.IonLinkAddress,
-		MyCall:     cfg.Callsign,
-		Bandwidth:  cfg.IonLinkBandwidth,
-		Managed:    cfg.IonLinkManaged,
-		BinaryPath: cfg.IonLinkPath,
-		InDev:      cfg.IonLinkInDev,
-		OutDev:     cfg.IonLinkOutDev,
-		Flags:      cfg.IonLinkFlags,
-		Rig:        controller,
-		DialHz:     int64(target.DialKHz*1000 + 0.5),
-		OnLog:      logf,
+		Addr:        cfg.IonLinkAddress,
+		MyCall:      cfg.Callsign,
+		Bandwidth:   target.Bandwidth,
+		Managed:     true,
+		BinaryPath:  cfg.IonLinkPath,
+		InDev:       cfg.IonLinkInDev,
+		OutDev:      cfg.IonLinkOutDev,
+		Flags:       cfg.IonLinkFlags,
+		Rig:         controller,
+		DialHz:      int64(target.DialKHz*1000 + 0.5),
+		PTTMode:     plan.IonPTTMode,
+		XMLRPCURL:   plan.IonXMLRPC,
+		RigctldAddr: plan.IonRigctld,
+		Decision:    decision,
+		Decided:     true,
+		OnLog:       logf,
 		OnTelemetry: func(tel ionlink.Telemetry) {
 			text := session.FormatTelemetry(tel)
 			mainthread.Start(func() {
@@ -909,26 +1072,45 @@ func (a *App) runIonLinkSession(ctx context.Context, cfg config.Config, store *m
 	}
 	stopTCP := session.StartStatusTCP(ctx, cfg.GardopStatusAddr, a.handleTNCEvent, logf)
 	defer stopTCP()
-	defer dialer.Close()
+	needUnkey := func() bool {
+		return session.NeedFinalUnkey(cfg, config.TransportIonLink, dialer.Started(), plan)
+	}
+	defer func() {
+		gen := a.sessionGeneration()
+		unkeyErr, exitErr := session.FinishIonLinkSessionParts(needUnkey(), dialer, controller, logf)
+		if unkeyErr != nil || exitErr != nil {
+			if unkeyErr != nil {
+				a.closeFlags.NoteUnkey(gen)
+			}
+			if exitErr != nil {
+				a.closeFlags.NoteExit(gen)
+			}
+			logf(session.StuckTransmitWarning())
+			a.showSessionStuck(dlg)
+			if err == nil {
+				err = errors.Join(unkeyErr, exitErr)
+			}
+		}
+		if dialer.Started() && !dialer.ProcessGone() {
+			a.noteExitFailure(gen)
+			a.rememberLeftover(func() { _ = dialer.KillProcess() }, dialer.ProcessGone)
+			a.showSessionStuck(dlg)
+		}
+	}()
 	a.sessionMu.Lock()
+	a.sessionRig = controller
+	a.sessionNeedsUnkey = session.NeedFinalUnkey(cfg, config.TransportIonLink, decision.Launch, plan)
+	a.sessionConfirmExit = dialer.ProcessGone
+	a.sessionKillModem = func() { _ = dialer.KillProcess() }
+	a.sessionStopModem = func() error { return dialer.Close() }
 	a.managedStop = func() { _ = dialer.Close() }
 	a.sessionMu.Unlock()
 
-	_, err := session.Run(ctx, session.Options{
-		Callsign:   cfg.Callsign,
-		Password:   cfg.Password,
-		GridSquare: cfg.GridSquare,
-		Mailbox:    store,
-		Dialer:     dialer,
-		Address:    cfg.IonLinkAddress,
-		TargetCall: target.Callsign,
-		Master:     true,
-		OnEvent: func(ev session.Event) {
-			mainthread.Start(func() {
-				dlg.apply(ev)
-			})
-		},
-	})
+	_, err = session.Run(ctx, session.IonLinkConnectOptions(cfg, store, dialer, target.Callsign, func(ev session.Event) {
+		mainthread.Start(func() {
+			dlg.apply(ev)
+		})
+	}))
 	return err
 }
 
@@ -1081,6 +1263,83 @@ func (a *App) stopIdleTelemetry() {
 	}
 }
 
+const closeCap = 25 * time.Second
+
+func (a *App) isClosing() bool {
+	a.sessionMu.Lock()
+	defer a.sessionMu.Unlock()
+	return a.closingApp
+}
+
+func (a *App) sessionGeneration() uint64 {
+	a.sessionMu.Lock()
+	defer a.sessionMu.Unlock()
+	return a.sessionGen
+}
+
+func (a *App) noteExitFailure(gen uint64) {
+	a.closeFlags.NoteExit(gen)
+}
+
+func (a *App) rememberLeftover(kill func(), gone func() bool) {
+	a.sessionMu.Lock()
+	a.leftoverKill = kill
+	a.leftoverGone = gone
+	a.sessionMu.Unlock()
+}
+
+func (a *App) showSessionStuck(dlg *sessionDialog) {
+	if a.isClosing() || dlg == nil {
+		return
+	}
+	mainthread.Start(func() {
+		if a.isClosing() || dlg.stuckShown {
+			return
+		}
+		dlg.stuckShown = true
+		if dlg.closed {
+			box := qt.NewQMessageBox(a.window.QWidget)
+			box.SetIcon(qt.QMessageBox__Warning)
+			box.SetWindowTitle("Radio")
+			box.SetText(session.StuckTransmitWarning())
+			box.SetModal(false)
+			box.Show()
+			a.stuckBox = box
+			return
+		}
+		dlg.warnStuckTransmit()
+	})
+}
+
+func (a *App) leftoverAlive() bool {
+	a.sessionMu.Lock()
+	gone := a.leftoverGone
+	a.sessionMu.Unlock()
+	return gone != nil && !gone()
+}
+
+func (a *App) prepareRadioSession() bool {
+	a.sessionMu.Lock()
+	kill := a.leftoverKill
+	gone := a.leftoverGone
+	a.sessionMu.Unlock()
+	if gone == nil || gone() {
+		return true
+	}
+	if kill != nil {
+		kill()
+	}
+	if gone() {
+		a.sessionMu.Lock()
+		a.leftoverKill = nil
+		a.leftoverGone = nil
+		a.sessionMu.Unlock()
+		return true
+	}
+	a.errorBox("Connect", session.StuckTransmitWarning())
+	return false
+}
+
 func (a *App) shutdownSession() {
 	a.stopIdleTelemetry()
 	a.sessionMu.Lock()
@@ -1091,8 +1350,83 @@ func (a *App) shutdownSession() {
 		cancel()
 	}
 	if stop != nil {
-		stop()
+		go stop()
 	}
+}
+
+func (a *App) finishClose() {
+	deadline := time.Now().Add(closeCap)
+	a.shutdownSession()
+	a.sessionMu.Lock()
+	done := a.sessionDone
+	a.sessionMu.Unlock()
+	timedOut := false
+	if done != nil {
+		remain := time.Until(deadline)
+		if remain < 0 {
+			remain = 0
+		}
+		select {
+		case <-done:
+		case <-time.After(remain):
+			timedOut = true
+		}
+	}
+	warn := false
+	if timedOut {
+		a.sessionMu.Lock()
+		need := a.sessionNeedsUnkey
+		controller := a.sessionRig
+		confirm := a.sessionConfirmExit
+		kill := a.sessionKillModem
+		stop := a.managedStop
+		a.sessionMu.Unlock()
+		if stop != nil {
+			stop()
+		}
+		exited := confirm == nil || confirm()
+		if !exited && kill != nil {
+			kill()
+			if stop != nil {
+				stop()
+			}
+			exited = confirm == nil || confirm()
+		}
+		unkeyFailed := false
+		skipped := false
+		if need {
+			if controller == nil {
+				skipped = true
+			} else {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				unkeyFailed = controller.SetPTT(ctx, false) != nil
+				cancel()
+			}
+		}
+		warn = unkeyFailed || skipped || !exited || a.closeFlags.Warn() || a.leftoverAlive()
+	} else {
+		warn = a.closeFlags.Warn()
+		if a.leftoverAlive() {
+			warn = true
+		}
+	}
+	if warn {
+		a.showStuckTransmitClose()
+	}
+	a.stopManagedRig()
+	mainthread.Start(func() {
+		a.allowClose = true
+		a.window.Close()
+	})
+}
+
+func (a *App) showStuckTransmitClose() {
+	done := make(chan struct{})
+	mainthread.Start(func() {
+		qt.QMessageBox_Warning(a.window.QWidget, "Radio", session.StuckTransmitWarning())
+		close(done)
+	})
+	<-done
 }
 
 func (a *App) setConnectEnabled(on bool) {

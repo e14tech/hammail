@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/e14tech/hammail/internal/audio"
 	"github.com/e14tech/hammail/internal/config"
@@ -16,6 +17,9 @@ import (
 // ManagedARDOP starts a local gardop process for an ARDOP session.
 type ManagedARDOP struct {
 	Enabled    bool
+	Managed    bool
+	Decision   LaunchDecision
+	Decided    bool
 	Path       string
 	Addr       string
 	Call       string
@@ -30,11 +34,17 @@ type ManagedARDOP struct {
 	OnLog      func(string)
 	OnEvent    func(telemetry.Event)
 
-	mu      sync.Mutex
-	proc    *tnc.Process
-	cancel  context.CancelFunc
-	tcpSeen bool
+	mu       sync.Mutex
+	proc     *tnc.Process
+	cancel   context.CancelFunc
+	tcpSeen  bool
+	launched bool
+	startID  uint64
+	halted   bool
 }
+
+// beforeGardopOnStarted is a test seam between launch and process storage.
+var beforeGardopOnStarted func()
 
 // Start launches gardop when managed mode is enabled.
 func (m *ManagedARDOP) Start(ctx context.Context) error {
@@ -46,11 +56,38 @@ func (m *ManagedARDOP) Start(ctx context.Context) error {
 		addr = DefaultARDOPAddr
 	}
 	addr = normalizeARDOPAddr(addr)
+	decision := m.Decision
+	if !m.Decided {
+		var err error
+		decision, err = DecideGardopLaunch(config.Config{ARDOPAddress: addr, GardopManaged: config.BoolPtr(m.Managed)})
+		if err != nil {
+			return err
+		}
+	} else {
+		now, err := DecideGardopLaunch(config.Config{ARDOPAddress: addr, GardopManaged: config.BoolPtr(m.Managed)})
+		if err != nil {
+			return err
+		}
+		if now.Launch != decision.Launch || now.Reuse != decision.Reuse {
+			return fmt.Errorf("ARDOP port state changed before gardop could start")
+		}
+	}
+	if !decision.Launch {
+		if m.OnLog != nil && decision.Summary != "" {
+			m.OnLog(decision.Summary)
+		}
+		return nil
+	}
+	if m.Rig == tnc.GardopRigFlrig {
+		if err := CheckFlrigReachable(m.RigAddr); err != nil {
+			return err
+		}
+	}
 	port, err := tnc.PortFromAddr(addr, 8515)
 	if err != nil {
 		return err
 	}
-	path, err := resolveGardopPath(m.Path)
+	path, err := resolveGardopPath(m.Path, m.OnLog)
 	if err != nil {
 		return err
 	}
@@ -97,12 +134,29 @@ func (m *ManagedARDOP) Start(ctx context.Context) error {
 
 	stdoutHandler := m.OnEvent
 	useStdout := stdoutHandler != nil && statusAddr == ""
+	m.mu.Lock()
+	m.startID++
+	id := m.startID
+	m.halted = false
+	m.mu.Unlock()
 	spec := tnc.Spec{
 		Name:      "gardop",
 		Path:      path,
 		Args:      tnc.GardopArgs(cfg),
 		ReadyAddr: tnc.LoopbackReadyAddr(addr, port),
 		OnLog:     m.OnLog,
+		OnStarted: func(proc *tnc.Process) {
+			if beforeGardopOnStarted != nil {
+				beforeGardopOnStarted()
+			}
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if m.startID != id {
+				return
+			}
+			m.proc = proc
+			m.launched = true
+		},
 	}
 	if useStdout || stdoutHandler != nil {
 		spec.OnStdoutLine = func(line string) {
@@ -123,13 +177,34 @@ func (m *ManagedARDOP) Start(ctx context.Context) error {
 	}
 	proc, err := tnc.Start(ctx, spec)
 	if err != nil {
+		m.clearProcIfExited()
+		if m.Rig != "" && m.Rig != tnc.GardopRigNone {
+			return fmt.Errorf("gardop could not start or could not reach rig control at %s: %w", m.RigAddr, err)
+		}
 		return err
+	}
+
+	m.mu.Lock()
+	halted := m.halted || m.startID != id
+	m.mu.Unlock()
+	if halted {
+		_ = proc.Stop()
+		m.clearProcIfExited()
+		return fmt.Errorf("gardop start was stopped")
 	}
 
 	telCtx, cancel := context.WithCancel(context.Background())
 	m.mu.Lock()
+	if m.halted || m.startID != id {
+		m.mu.Unlock()
+		cancel()
+		_ = proc.Stop()
+		m.clearProcIfExited()
+		return fmt.Errorf("gardop start was stopped")
+	}
 	m.proc = proc
 	m.cancel = cancel
+	m.launched = true
 	m.mu.Unlock()
 
 	if statusAddr != "" && m.OnEvent != nil {
@@ -158,19 +233,33 @@ func (m *ManagedARDOP) Stop() error {
 		return nil
 	}
 	m.mu.Lock()
+	m.halted = true
 	proc := m.proc
 	cancel := m.cancel
-	m.proc = nil
 	m.cancel = nil
 	m.tcpSeen = false
 	m.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
+	var err error
 	if proc != nil {
-		return proc.Stop()
+		err = proc.Stop()
 	}
-	return nil
+	m.mu.Lock()
+	if m.proc == proc && (err == nil || proc == nil || proc.Exited()) {
+		m.proc = nil
+	}
+	m.mu.Unlock()
+	return err
+}
+
+func (m *ManagedARDOP) clearProcIfExited() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.proc != nil && m.proc.Exited() {
+		m.proc = nil
+	}
 }
 
 // ManagedARDOPFromConfig builds a managed gardop launcher from settings.
@@ -178,6 +267,7 @@ func ManagedARDOPFromConfig(cfg config.Config, onLog func(string)) *ManagedARDOP
 	cfg = cfg.Normalize()
 	return &ManagedARDOP{
 		Enabled:    true,
+		Managed:    cfg.ManagedGardop(),
 		Path:       cfg.GardopPath,
 		Addr:       cfg.ARDOPAddress,
 		Call:       cfg.Callsign,
@@ -185,12 +275,60 @@ func ManagedARDOPFromConfig(cfg config.Config, onLog func(string)) *ManagedARDOP
 		Audio:      cfg.GardopAudio,
 		RXDevice:   cfg.GardopRXDevice,
 		TXDevice:   cfg.GardopTXDevice,
-		Rig:        cfg.GardopRig,
-		RigAddr:    cfg.GardopRigAddr,
+		Rig:        tnc.GardopRigNone,
+		RigAddr:    "",
 		TXDelayMs:  cfg.GardopTXDelayMs,
 		StatusAddr: cfg.GardopStatusAddr,
 		OnLog:      onLog,
 	}
+}
+
+// ProcessGone reports whether the gardop process has exited or was never started.
+func (m *ManagedARDOP) ProcessGone() bool {
+	if m == nil {
+		return true
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.proc == nil || m.proc.Exited()
+}
+
+// WaitExit waits up to d for the gardop process to exit.
+func (m *ManagedARDOP) WaitExit(d time.Duration) bool {
+	if m == nil {
+		return true
+	}
+	m.mu.Lock()
+	proc := m.proc
+	m.mu.Unlock()
+	if proc == nil {
+		return true
+	}
+	return proc.WaitExit(d)
+}
+
+// KillProcess sends SIGKILL to a launched gardop.
+func (m *ManagedARDOP) KillProcess() error {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	proc := m.proc
+	m.mu.Unlock()
+	if proc == nil {
+		return nil
+	}
+	return proc.Kill()
+}
+
+// Launched reports whether this session started the gardop process.
+func (m *ManagedARDOP) Launched() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.launched
 }
 
 func (m *ManagedARDOP) tcpLive() bool {
@@ -212,15 +350,14 @@ func resolveGardopAudio(path, rx, tx string) (string, string) {
 	return rxArg, txArg
 }
 
-func resolveGardopPath(configured string) (string, error) {
+func resolveGardopPath(configured string, onLog func(string)) (string, error) {
 	exe, _ := os.Executable()
-	path, err := tnc.DiscoverGardop(configured, exe)
+	path, missing, err := tnc.DiscoverGardopPath(configured, exe)
+	if missing != "" && onLog != nil && path != "" {
+		onLog("Saved gardop path " + missing + " was missing; using " + path)
+	}
 	if err != nil {
-		configured = strings.TrimSpace(configured)
-		if configured == "" {
-			configured = tnc.DefaultGardopPath
-		}
-		return configured, nil
+		return "", err
 	}
 	return path, nil
 }

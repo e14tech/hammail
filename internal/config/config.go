@@ -91,6 +91,7 @@ type Config struct {
 	ARDOPBandwidth string `json:"ardop_bandwidth,omitempty"`
 	ARDOPCWID      bool   `json:"ardop_cwid,omitempty"`
 
+	GardopManaged    *bool  `json:"gardop_managed,omitempty"`
 	GardopPath       string `json:"gardop_path,omitempty"`
 	GardopAudio      string `json:"gardop_audio,omitempty"`
 	GardopRXDevice   string `json:"gardop_rx_device,omitempty"`
@@ -102,7 +103,7 @@ type Config struct {
 
 	IonLinkAddress   string `json:"ionlink_address,omitempty"`
 	IonLinkBandwidth string `json:"ionlink_bandwidth,omitempty"`
-	IonLinkManaged   bool   `json:"ionlink_managed,omitempty"`
+	IonLinkManaged   bool   `json:"ionlink_managed,omitempty"` // ignored; read for old files, not written
 	IonLinkPath      string `json:"ionlink_path,omitempty"`
 	IonLinkInDev     string `json:"ionlink_in_dev,omitempty"`
 	IonLinkOutDev    string `json:"ionlink_out_dev,omitempty"`
@@ -185,6 +186,7 @@ func Default() (Config, error) {
 		GardopTXDelayMs:  DefaultGardopTXDelayMs,
 		IonLinkAddress:   DefaultIonLinkAddress,
 		IonLinkBandwidth: DefaultIonLinkBandwidth,
+		IonLinkManaged:   true,
 		IonLinkPath:      DefaultIonLinkPath,
 		RigMode:          RigModeNone,
 		RigctldPath:      DefaultRigctldPath,
@@ -218,10 +220,17 @@ func LoadFrom(path string) (Config, error) {
 		}
 		return Config{}, fmt.Errorf("read config: %w", err)
 	}
+	// ionlink_managed is ignored. It is read only so old files still load,
+	// and Save does not write it back. HamMail launches IonLink unless one
+	// is already listening.
+	cfg.IonLinkManaged = false
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return Config{}, fmt.Errorf("parse config: %w", err)
 	}
-	return cfg.Normalize(), nil
+	cfg = cfg.Normalize()
+	cfg = cfg.migrateGardopRig()
+	cfg = cfg.migrateRadioAudio()
+	return cfg, nil
 }
 
 // Save writes the config to the default path with mode 0600.
@@ -236,6 +245,7 @@ func (c Config) Save() error {
 // SaveTo writes the config to path with mode 0600.
 func (c Config) SaveTo(path string) error {
 	c = c.Normalize()
+	c.IonLinkManaged = false
 	if err := os.MkdirAll(filepath.Dir(path), configDirPerm); err != nil {
 		return fmt.Errorf("create config dir: %w", err)
 	}
@@ -338,6 +348,143 @@ func (c Config) Normalize() Config {
 		c.PropEngine = PropEngineBuiltin
 	}
 	return c
+}
+
+// ApplySettingsWindow copies the fields still shown in Settings onto a loaded
+// config. Hidden transport keys already in the file are preserved.
+func ApplySettingsWindow(saved, window Config) Config {
+	saved = saved.Normalize()
+	window = window.Normalize()
+	saved.Callsign = window.Callsign
+	saved.Password = window.Password
+	saved.GridSquare = window.GridSquare
+	saved.MailboxDir = window.MailboxDir
+	saved.TelnetAddress = window.TelnetAddress
+	saved.GardopRXDevice = window.GardopRXDevice
+	saved.GardopTXDevice = window.GardopTXDevice
+	saved.IonLinkInDev = window.IonLinkInDev
+	saved.IonLinkOutDev = window.IonLinkOutDev
+	saved.RigMode = window.RigMode
+	saved.RigAddress = window.RigAddress
+	saved.RigPTT = window.RigPTT
+	saved.RigctldPath = window.RigctldPath
+	saved.RigModel = window.RigModel
+	saved.RigDevice = window.RigDevice
+	saved.RigBaud = window.RigBaud
+	saved.RigPTTMethod = window.RigPTTMethod
+	saved.RigPTTPort = window.RigPTTPort
+	saved.RigctldPort = window.RigctldPort
+	saved.RigctldArgs = window.RigctldArgs
+	saved.PropEngine = window.PropEngine
+	return saved.Normalize()
+}
+
+func (c Config) migrateGardopRig() Config {
+	rig := normalizeGardopRig(c.GardopRig)
+	if rig == "" || rig == DefaultGardopRig {
+		return c
+	}
+	known := false
+	if c.RigMode == RigModeNone {
+		switch rig {
+		case "rigctld":
+			known = true
+			c.RigMode = RigModeRigctld
+			if addr := strings.TrimSpace(c.GardopRigAddr); addr != "" {
+				c.RigAddress = addr
+			} else {
+				c.RigAddress = DefaultRigctldAddress
+			}
+		case "flrig", "xmlrpc":
+			known = true
+			c.RigMode = RigModeXMLRPC
+			if addr := xmlrpcAddressFromGardop(c.GardopRigAddr); addr != "" {
+				c.RigAddress = addr
+			} else {
+				c.RigAddress = DefaultXMLRPCAddress
+			}
+		}
+	} else {
+		switch rig {
+		case "rigctld", "flrig", "xmlrpc":
+			known = true
+		}
+	}
+	if !known {
+		// An unknown saved gardop_rig must not turn PTT via rig on.
+		return c
+	}
+	// Old configs keyed the radio from gardop --rig. Pass Rig Control down
+	// and turn PTT via rig on so the launched modem can key.
+	c.RigPTT = true
+	c.GardopRig = DefaultGardopRig
+	c.GardopRigAddr = ""
+	return c
+}
+
+func xmlrpcAddressFromGardop(addr string) string {
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		return ""
+	}
+	if strings.Contains(addr, "://") {
+		return addr
+	}
+	return "http://" + addr
+}
+
+func (c Config) migrateRadioAudio() Config {
+	c.GardopRXDevice, c.IonLinkInDev = shareAudioDevice(c.GardopRXDevice, c.IonLinkInDev)
+	c.GardopTXDevice, c.IonLinkOutDev = shareAudioDevice(c.GardopTXDevice, c.IonLinkOutDev)
+	return c
+}
+
+func shareAudioDevice(gardop, ionlink string) (string, string) {
+	gardop = normalizeAudioDevice(gardop)
+	ionlink = normalizeAudioDevice(ionlink)
+	switch {
+	case gardop != "" && ionlink == "" && !bareAudioIndex(gardop):
+		return gardop, gardop
+	case ionlink != "" && gardop == "" && !bareAudioIndex(ionlink):
+		return ionlink, ionlink
+	default:
+		return gardop, ionlink
+	}
+}
+
+func bareAudioIndex(device string) bool {
+	if device == "" {
+		return false
+	}
+	for _, r := range device {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// RadioAudioSplit reports whether saved gardop and IonLink devices disagree.
+func (c Config) RadioAudioSplit() bool {
+	return audioDevicesDiffer(c.GardopRXDevice, c.IonLinkInDev) || audioDevicesDiffer(c.GardopTXDevice, c.IonLinkOutDev)
+}
+
+// SetSharedRadioAudio writes one input/output choice to both modems.
+func (c Config) SetSharedRadioAudio(rx, tx string) Config {
+	c.GardopRXDevice = normalizeAudioDevice(rx)
+	c.GardopTXDevice = normalizeAudioDevice(tx)
+	c.IonLinkInDev = c.GardopRXDevice
+	c.IonLinkOutDev = c.GardopTXDevice
+	return c
+}
+
+func audioDevicesDiffer(a, b string) bool {
+	a = normalizeAudioDevice(a)
+	b = normalizeAudioDevice(b)
+	if bareAudioIndex(a) || bareAudioIndex(b) {
+		return a != b
+	}
+	return a != "" && b != "" && !strings.EqualFold(a, b)
 }
 
 func normalizePropEngine(engine string) string {
@@ -604,10 +751,16 @@ func (c Config) IonLinkBandwidthHz() int {
 }
 
 // ManagedGardop reports whether HamMail should auto-launch the companion gardop TNC.
-// ARDOP sessions always use the bundled drop-in gardop binary.
+// A missing key means launch. A saved false uses an already-listening TNC.
 func (c Config) ManagedGardop() bool {
-	return true
+	if c.GardopManaged == nil {
+		return true
+	}
+	return *c.GardopManaged
 }
+
+// BoolPtr returns a pointer to v for optional config flags.
+func BoolPtr(v bool) *bool { return &v }
 
 func validCallsign(call string) bool {
 	if len(call) < 3 || len(call) > 10 {

@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"fmt"
+	"log"
 	"net"
 	"strconv"
 	"strings"
@@ -37,16 +38,19 @@ type ARDOPDialer struct {
 	Rig        rig.Controller
 	DialHz     int64
 	PTTViaRig  bool
+	FaultUnkey bool
 	OnLog      func(string)
 
 	mu   sync.Mutex
 	tnc  *ardop.TNC
 	live *ardopSession
+	gate *pttGate
 }
 
 type ardopSession struct {
 	tnc       *ardop.TNC
 	closeOnce sync.Once
+	done      chan struct{}
 }
 
 func (s *ardopSession) shutdown() {
@@ -54,26 +58,39 @@ func (s *ardopSession) shutdown() {
 		return
 	}
 	s.closeOnce.Do(func() {
-		if s.tnc == nil {
-			return
-		}
-		done := make(chan struct{})
+		s.done = make(chan struct{})
 		go func() {
-			defer close(done)
+			defer close(s.done)
 			defer func() { recover() }()
-			_ = s.tnc.Close()
-		}()
-		select {
-		case <-done:
-		case <-time.After(ardopAbortWait):
-			s.tnc.Interrupt()
-			select {
-			case <-done:
-			case <-time.After(ardopInterruptWait):
-				s.tnc.Interrupt()
+			if s.tnc != nil {
+				_ = s.tnc.Close()
 			}
-		}
+		}()
 	})
+	if s.done == nil {
+		return
+	}
+	select {
+	case <-s.done:
+		return
+	case <-time.After(ardopAbortWait):
+	}
+	if s.tnc != nil {
+		s.tnc.Interrupt()
+	}
+	select {
+	case <-s.done:
+		return
+	case <-time.After(ardopInterruptWait):
+	}
+	if s.tnc != nil {
+		s.tnc.Interrupt()
+	}
+	select {
+	case <-s.done:
+	case <-time.After(500 * time.Millisecond):
+		log.Printf("ARDOP TNC close did not finish after interrupt")
+	}
 }
 
 // Dial implements Dialer.
@@ -119,9 +136,22 @@ func (d *ARDOPDialer) Dial(ctx context.Context, req DialRequest) (net.Conn, erro
 		live.shutdown()
 		return nil, err
 	}
-	if d.PTTViaRig && d.Rig != nil {
-		tnc.SetPTT(pttAdapter{ctx: ctx, rig: d.Rig})
-		d.logf("PTT via rig control enabled")
+	if d.Rig != nil && (d.PTTViaRig || d.FaultUnkey) {
+		d.mu.Lock()
+		d.gate = newPTTGate(ctx, d.Rig, d.OnLog)
+		gate := d.gate
+		d.mu.Unlock()
+		if d.PTTViaRig {
+			tnc.SetPTT(gate)
+			d.logf("HamMail will key the radio from ARDOP PTT lines")
+		}
+		tnc.SetFaultHandler(func(msg string) {
+			d.logf("ARDOP FAULT %s", msg)
+			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(msg)), "audio transmit") {
+				d.logf("gardop reported FAULT audio transmit; sending unkey only")
+				_ = gate.UnkeyOff()
+			}
+		})
 	}
 
 	d.mu.Lock()
@@ -152,8 +182,22 @@ func (d *ARDOPDialer) Dial(ctx context.Context, req DialRequest) (net.Conn, erro
 	return &ardopConn{Conn: conn, dialer: d, live: live}, nil
 }
 
+// BeginClose stops new key-ups. Unkeys still run.
+func (d *ARDOPDialer) BeginClose() {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	gate := d.gate
+	d.mu.Unlock()
+	if gate != nil {
+		gate.BeginClose()
+	}
+}
+
 // Close releases a TNC left open after a failed or finished session.
 func (d *ARDOPDialer) Close() error {
+	d.BeginClose()
 	d.mu.Lock()
 	live := d.live
 	d.tnc = nil
@@ -165,7 +209,22 @@ func (d *ARDOPDialer) Close() error {
 	return nil
 }
 
+// FinalUnkey drops PTT after the modem process has stopped.
+func (d *ARDOPDialer) FinalUnkey() error {
+	if d == nil || d.Rig == nil {
+		return nil
+	}
+	d.mu.Lock()
+	gate := d.gate
+	d.mu.Unlock()
+	if gate == nil {
+		gate = NewFinalUnkeyGate(d.Rig, d.OnLog)
+	}
+	return gate.FinalUnkey()
+}
+
 func (d *ARDOPDialer) releaseTNC(live *ardopSession) {
+	d.BeginClose()
 	d.mu.Lock()
 	if d.live == live {
 		d.tnc = nil
@@ -286,14 +345,20 @@ func abortARDOPDial(tnc *ardop.TNC, done <-chan ardopDialResult) ardopDialResult
 			got = true
 		case <-time.After(ardopInterruptWait):
 			tnc.Interrupt()
-			res = <-done
+			select {
+			case res = <-done:
+			case <-time.After(ardopInterruptWait):
+			}
 		}
 	}
 	select {
 	case <-abortDone:
 	case <-time.After(ardopInterruptWait):
 		tnc.Interrupt()
-		<-abortDone
+		select {
+		case <-abortDone:
+		case <-time.After(ardopInterruptWait):
+		}
 	}
 	return res
 }
@@ -344,26 +409,11 @@ func (c *ardopConn) Close() error {
 				c.dialer.live = nil
 			}
 			c.dialer.mu.Unlock()
-			if c.dialer.PTTViaRig && c.dialer.Rig != nil {
-				_ = c.dialer.Rig.SetPTT(context.Background(), false)
-			}
+			c.dialer.BeginClose()
 		}
 	})
 	return err
 }
 
-type pttAdapter struct {
-	ctx context.Context
-	rig rig.Controller
-}
-
-func (p pttAdapter) SetPTT(on bool) error {
-	ctx := p.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return p.rig.SetPTT(ctx, on)
-}
-
-var _ transport.PTTController = pttAdapter{}
+var _ transport.PTTController = (*pttGate)(nil)
 var _ Dialer = (*ARDOPDialer)(nil)

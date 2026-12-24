@@ -68,7 +68,6 @@ type Options struct {
 	Dialer     Dialer
 	Address    string
 	TargetCall string
-	Master     bool
 	OnEvent    func(Event)
 }
 
@@ -100,7 +99,10 @@ func Run(ctx context.Context, opt Options) (fbb.TrafficStats, error) {
 	opt.emit(Event{Kind: KindHandshaking, Message: "Connected, starting B2F handshake"})
 
 	sess := fbb.NewSession(opt.Callsign, opt.TargetCall, opt.GridSquare, opt.Mailbox)
-	sess.IsMaster(opt.Master)
+	// HamMail always dials the CMS or RMS, so this station is the B2F slave.
+	// The answering side is master and sends the SID first. A calling station
+	// must reply with its own SID and, when challenged, the ;PR: secure login.
+	sess.IsMaster(false)
 	sess.SetUserAgent(fbb.UserAgent{Name: appName, Version: version.String()})
 	sess.SetSecureLoginHandleFunc(func(addr fbb.Address) (string, error) {
 		if opt.Password == "" {

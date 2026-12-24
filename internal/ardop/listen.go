@@ -108,6 +108,7 @@ func (tnc *TNC) Listen() (ln net.Listener, err error) {
 						ctrlIn:     tnc.in,
 						dataIn:     tnc.dataIn,
 						eofChan:    make(chan struct{}),
+						closed:     tnc.closedCh,
 						isTCP:      tnc.isTCP,
 					}
 					tnc.setDataConn(conn)

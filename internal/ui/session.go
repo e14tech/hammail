@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 
 	qt "github.com/mappu/miqt/qt6"
 
@@ -10,18 +11,21 @@ import (
 )
 
 type sessionDialog struct {
-	dialog    *qt.QDialog
-	status    *qt.QLabel
-	telemetry *qt.QLabel
-	progress  *qt.QProgressBar
-	log       *qt.QPlainTextEdit
-	abort     *qt.QPushButton
-	monitor   *tncMonitorPanel
-	cancel    context.CancelFunc
-	onClosed  func()
-	finished  bool
-	failed    bool
-	closed    bool
+	dialog     *qt.QDialog
+	status     *qt.QLabel
+	telemetry  *qt.QLabel
+	progress   *qt.QProgressBar
+	log        *qt.QPlainTextEdit
+	abort      *qt.QPushButton
+	monitor    *tncMonitorPanel
+	cancel     context.CancelFunc
+	onClosed   func()
+	finished   bool
+	failed     bool
+	closed     bool
+	stuckShown bool
+	errShown   bool
+	completed  bool
 }
 
 func newSessionDialog(parent *qt.QWidget, cancel context.CancelFunc) *sessionDialog {
@@ -65,7 +69,9 @@ func newSessionDialog(parent *qt.QWidget, cancel context.CancelFunc) *sessionDia
 			return
 		}
 		d.abort.SetEnabled(false)
-		d.status.SetText("Aborting...")
+		if !d.errShown && !d.stuckShown && !d.completed {
+			d.status.SetText("Aborting...")
+		}
 		if d.cancel != nil {
 			d.cancel()
 		}
@@ -117,14 +123,26 @@ func (d *sessionDialog) apply(ev session.Event) {
 			d.progress.SetValue(ev.BytesTransferred)
 		}
 	case session.KindCompleted:
+		d.completed = true
 		d.status.SetText(ev.Message)
 		d.progress.SetRange(0, 1)
 		d.progress.SetValue(1)
 	case session.KindError, session.KindAborted:
+		d.errShown = true
 		d.status.SetText(ev.Message)
 		d.progress.SetRange(0, 1)
 		d.progress.SetValue(0)
 	}
+}
+
+func (d *sessionDialog) warnStuckTransmit() {
+	if d == nil {
+		return
+	}
+	text := session.StuckTransmitWarning()
+	d.stuckShown = true
+	d.status.SetText(text)
+	d.log.AppendPlainText(text)
 }
 
 func (d *sessionDialog) finish(err error) {
@@ -133,8 +151,14 @@ func (d *sessionDialog) finish(err error) {
 	d.abort.SetText("Close")
 	d.abort.SetEnabled(true)
 	if err != nil {
-		if d.status.Text() == "" || d.status.Text() == "Aborting..." {
-			d.status.SetText(err.Error())
+		d.progress.SetRange(0, 1)
+		d.progress.SetValue(0)
+		status, logLine := finishErrorText(err, d.errShown, d.stuckShown)
+		if status != "" {
+			d.status.SetText(status)
+		}
+		if logLine != "" {
+			d.log.AppendPlainText(logLine)
 		}
 	} else {
 		d.progress.SetRange(0, 1)
@@ -143,4 +167,20 @@ func (d *sessionDialog) finish(err error) {
 	if d.closed {
 		d.notifyClosed()
 	}
+}
+
+// finishErrorText decides what finish() should show for a failed session.
+// An empty status means the current status text stays in place.
+func finishErrorText(err error, errShown, stuckShown bool) (status, logLine string) {
+	if err == nil || errShown {
+		return "", ""
+	}
+	reason := err.Error()
+	if errors.Is(err, context.Canceled) {
+		reason = "Session aborted"
+	}
+	if stuckShown {
+		return "", reason
+	}
+	return reason, reason
 }

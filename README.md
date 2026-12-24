@@ -1,6 +1,6 @@
 # HamMail
 
-HamMail is a standalone, cross-platform native desktop Winlink mailbox. Version 0.6.0 defaults ARDOP sessions to the companion `gardop` TNC, adds a shared NDJSON telemetry parser, and shows a Winlink-style TNC status and waterfall monitor.
+HamMail is a standalone, cross-platform native desktop Winlink mailbox. Version 0.6.2 keeps ARDOP sessions on the companion `gardop` TNC, uses the calling-station B2F role for every outgoing connect, and limits Settings radio setup to audio devices and Rig Control.
 
 It is a Qt 6 GUI application written in Go. Mailbox, configuration, session, rig, RMS list, propagation, IonLink, and managed-TNC logic live in packages that can be unit-tested without a display server. The Qt UI itself needs Qt 6 development files.
 
@@ -25,8 +25,8 @@ The default HF path model is a standard-library-only estimator in `internal/prop
 - A C++ toolchain with CGO enabled
 - Qt 6.4 or later development files (`Qt6Core`, `Qt6Gui`, `Qt6Widgets`)
 - `pkg-config`
-- For ARDOP: the companion [`gardop`](https://github.com/e14tech/gardop) v0.4.0 binary shipped next to `hammail`. An optional Binary Path override can point at another `gardop` build.
-- For IonLink: a running [`ionlink`](https://github.com/e14tech/ionlink) TCP TNC on command port `8300` and data port `8301`, or a local `ionlink` binary that HamMail can auto-launch
+- For ARDOP: the companion [`gardop`](https://github.com/e14tech/gardop) v0.4.0 binary shipped next to `hammail`, then `gardop` on `PATH`
+- For IonLink: [`ionlink`](https://github.com/e14tech/ionlink) next to `hammail`, then `ionlink` on `PATH`. New installs auto-launch it. An existing config that left auto-launch off keeps using an already-running TNC on command port `8300` and data port `8301`
 - Optional rig control: Hamlib `rigctld` (HamMail can auto-launch and manage a local daemon), an already-running external `rigctld`, or an XML-RPC server such as `flrig` or `wfview`
 - Optional HF prediction: [`voacapl`](https://github.com/jawatson/voacapl) plus an `itshfbc` data directory
 
@@ -50,10 +50,10 @@ make bundle
 
 The archive `hammail-<version>-companion.tar.gz` contains `hammail`, `gardop`, `LICENSE`, `THIRD_PARTY_LICENSES`, `LICENSE.gardop`, and `THIRD_PARTY_LICENSES.gardop` in the archive root. Both `make bundle` and `scripts/bundle-release.sh` require the built gardop `LICENSE` to match `LICENSE.gardop`. They ship `THIRD_PARTY_LICENSES.gardop` from the source tree that was built. If that file differs from the repo copy, a default clone fails, while `GARDOP_SRC` or a sibling checkout warns and still ships the source-tree file. The bundle does not ship IonLink.
 
-The About dialog, `--version`, Winlink session identification, and HTTP User-Agent strings all use the same version helper. `hammail --version` keeps its first line as `hammail <version>`, then prints the copyright, `License: BSD-3-Clause`, and a short Built with table of Go, the go.mod modules, and Qt 6. `hammail --licenses` prints the complete table and the full license texts. Help → About HamMail shows the HamMail credit and a short list of main components, with tabs for gardop (shipped in the bundle) and IonLink (installed separately). **Show all components** reveals the complete list, and selecting a component shows its license text. A local `go build` from a checkout reports `0.6.0`. Tagged module builds use `runtime/debug.ReadBuildInfo()`. Release builds can stamp a version with:
+The About dialog, `--version`, Winlink session identification, and HTTP User-Agent strings all use the same version helper. `hammail --version` keeps its first line as `hammail <version>`, then prints the copyright, `License: BSD-3-Clause`, and a short Built with table of Go, the go.mod modules, and Qt 6. `hammail --licenses` prints the complete table and the full license texts. Help → About HamMail shows the HamMail credit and a short list of main components, with tabs for gardop (shipped in the bundle) and IonLink (installed separately). **Show all components** reveals the complete list, and selecting a component shows its license text. A local `go build` from a checkout reports `0.6.2`. Tagged module builds use `runtime/debug.ReadBuildInfo()`. Release builds can stamp a version with:
 
 ```bash
-go build -ldflags "-X github.com/e14tech/hammail/internal/version.buildVersion=0.6.0" -o hammail ./cmd/hammail
+go build -ldflags "-X github.com/e14tech/hammail/internal/version.buildVersion=0.6.2" -o hammail ./cmd/hammail
 ```
 
 Pure-Go packages can be tested without Qt:
@@ -145,23 +145,14 @@ The default CMS Telnet target is `cms-z.winlink.org:8772`, Winlink's development
 
 ## ARDOP and gardop
 
-ARDOP sessions always launch the companion `gardop` binary. HamMail looks for `gardop` (`gardop.exe` on Windows) in the same directory as the `hammail` executable, then falls back to `gardop` on `PATH`. Settings can override that path if you drop in another `gardop` build. Telnet CMS and IonLink are unchanged.
+ARDOP sessions always launch the companion `gardop` binary. HamMail looks for `gardop` (`gardop.exe` on Windows) in the same directory as the `hammail` executable, then falls back to `gardop` on `PATH`. A saved `gardop_path` in the config file can still point at another `gardop` build. Telnet CMS and IonLink are unchanged.
 
-In **Settings → ARDOP / gardop**:
+In **Settings → Radio Audio**:
 
-- **TNC Address**: local gardop control host/port (default `127.0.0.1:8515`; data port is command port + 1)
-- **ARQ Bandwidth**: `200MAX`, `500MAX`, `1000MAX`, or `2000MAX`
-- **CW ID**: ask the TNC to send a CW ID
+- One **Audio Input** and one **Audio Output**, each with **Refresh**. Both gardop and IonLink use that pair. Device lists come from the modem `--list-audio` output. HamMail stores the stable device name rather than a malgo integer index. Existing configs that still contain an integer index or `default` continue to load.
+- If a saved config has different devices for the two modems, both stay in use until you pick one pair, and Settings shows that they differ.
 
-In **Settings → gardop companion TNC**:
-
-- **Binary Path**: blank/`gardop` for companion discovery, or an absolute path to another `gardop` build
-- **Status JSON Address**: optional TCP NDJSON telemetry endpoint (`--status-addr`)
-- **Audio Backend**: `auto`, `malgo`, `nosound`, or `wav`
-- **Audio Input** / **Audio Output**: live capture and playback device names from `gardop --list-audio`, with **Refresh** for newly plugged USB interfaces. HamMail stores the stable device name rather than a malgo integer index. Existing configs that still contain an integer index or `default` continue to load.
-- **Rig**: `none`, `rigctld`, `flrig`, or `xmlrpc`
-- **Rig Address**: passed as `--rig-addr`
-- **TX Delay (ms)**: passed as `--tx-delay-ms` (default 100)
+Bandwidth is chosen in the radio Connect window for the selected transport. ARDOP offers `200MAX`, `500MAX`, `1000MAX`, and `2000MAX`. IonLink offers `500` and `2300`. The control defaults to the saved or default value.
 
 Managed gardop is started with:
 
@@ -169,7 +160,7 @@ Managed gardop is started with:
 gardop --port 8515 --call N0CALL --grid FN31 --audio auto --rig none --tx-delay-ms 100 --status-json --fft-hz 12
 ```
 
-Optional `--rx-device`, `--tx-device`, `--rig-addr`, and `--status-addr` are added when those Settings fields are set. Saved audio device names are passed to gardop as `--rx-device` / `--tx-device`. If a saved value is a legacy integer index, HamMail maps it to the current live device name before launch so a reboot or USB reordering does not silently select a different sound card. If a custom `gardop` build does not advertise `--status-json`, `--status-addr`, or `--fft-hz`, HamMail omits the unsupported flags and continues. HamMail waits until the command port accepts TCP, reads NDJSON telemetry from gardop stdout, logs gardop stderr into the Session dialog, and stops the process on disconnect or application exit.
+Optional `--rx-device`, `--tx-device`, and `--status-addr` are added when those saved values are set. When HamMail launches gardop and **PTT via rig** is on, gardop is started with `--rig rigctld` or `--rig flrig` and the Rig Control address, and gardop keys the radio. HamMail does not also key from gardop PTT lines, except that a `FAULT audio transmit` line causes an unkey. If an ARDOP TNC is already listening and `gardop_managed` is false, HamMail uses that TNC and keys from its PTT lines. If `gardop_managed` is true and the port is already open, Connect stops with a message that another TNC is using the port. Saved audio device names are passed to gardop as `--rx-device` / `--tx-device`. If a saved value is a legacy integer index, HamMail maps it to the current live device name before launch so a reboot or USB reordering does not silently select a different sound card. If a custom `gardop` build does not advertise `--status-json`, `--status-addr`, or `--fft-hz`, HamMail omits the unsupported flags and continues. HamMail waits until the command port accepts TCP, reads NDJSON telemetry from gardop stdout, logs gardop stderr into the Session dialog, and stops the process on disconnect or application exit. If `gardop` is missing next to `hammail` and on `PATH`, Connect reports that the gardop binary was not found.
 
 The shared telemetry schema is newline-delimited JSON:
 
@@ -206,13 +197,7 @@ The host protocol matches [IonLink SPEC.md](https://github.com/e14tech/ionlink/b
 - Asynchronous status: `CONNECTED <call>`, `DISCONNECTED`, `PTT ON|OFF`, `BUFFER <n>`, `SNR <dB>`, `GEAR <0..8>`. Unknown future telemetry lines are ignored
 - Data port, default command port + 1 (`8301`): raw bidirectional payload bytes once `CONNECTED`
 
-In **Settings → IonLink TNC**:
-
-- **TNC Address**: command host/port (default `127.0.0.1:8300`)
-- **Bandwidth (Hz)**: `500` or `2300`
-- **Auto-launch local ionlink**: start `ionlink --port <n> --call <call> --bw <500|2300>` plus any extra flags
-- **Audio Input** / **Audio Output**: live capture and playback device names from `ionlink --list-audio`, with **Refresh**. HamMail stores the stable device name and passes `--in-dev` / `--out-dev` when launching a managed ionlink process
-- **Binary Path** and **Extra Flags** for the managed process
+On a loopback address, HamMail uses an IonLink TNC that is already listening, or launches `ionlink` next to the `hammail` executable, then on `PATH`. A non-loopback address is connect-only. Launch is `ionlink --port <n> --call <call> --bw <500|2300>` plus `--in-dev` / `--out-dev` when a Radio Audio device is saved. Live audio is ionlink's default, so HamMail does not pass an extra `--audio` flag. Saved extra flags from the config file are still appended, and a saved `--ptt-mode` wins. If `ionlink` is missing, Connect reports that the ionlink binary was not found. When **PTT via rig** is on and Rig Control is XML-RPC, HamMail passes `--ptt-mode xmlrpc --xmlrpc-url`. Released IonLink has no Hamlib mode unless the binary advertises `--rigctld-addr`; otherwise the session log says this IonLink cannot key through Hamlib yet and the radio needs VOX. HamMail never keys from IonLink `PTT ON/OFF` lines.
 
 **Connect (IonLink)** uses the same gateway picker and Session dialog as ARDOP. During the session HamMail shows live SNR, gear, PTT, and buffer telemetry from the TNC.
 
@@ -251,7 +236,7 @@ These numbers are operating aids for channel selection. They are not a substitut
 - **Hamlib (External rigctld)**: Hamlib TCP protocol to an already-running daemon, default `127.0.0.1:4532`. Previously saved `rigctld` configs continue to use this mode.
 - **XML-RPC (flrig / generic)**: XML-RPC over HTTP, default `http://127.0.0.1:12345`. Any compatible endpoint URL can be entered, including `flrig` and `wfview`.
 
-**PTT via rig** sends PTT on and off through the selected rig controller during the ARDOP session. Leave it off when the TNC, a sound-card interface, or VOX already keys the radio.
+**PTT via rig** lets the launched modem, or HamMail for an external ARDOP TNC, key the radio through Rig Control during ARDOP and IonLink sessions. Leave it off when a sound-card interface or VOX already keys the radio. Tuning can still use Rig Control while PTT via rig is off. Managed Hamlib with PTT Method None counts as off. After the modem exits, HamMail sends a final unkey. If that unkey fails, the session log and window say the radio may still be transmitting. Older configs that keyed the radio from `gardop_rig` are migrated into Rig Control with PTT enabled, including `flrig` and `xmlrpc` values. An unknown `gardop_rig` value does not turn PTT on.
 
 ### Hamlib (Managed)
 
@@ -277,6 +262,27 @@ A typical managed launch looks like:
 ```bash
 rigctld -m 3073 -t 4532 -T 127.0.0.1 -r /dev/ttyUSB0 -s 115200 -P RIG
 ```
+
+## Advanced config file keys
+
+These keys stay in `config.json` and keep working. Settings no longer shows them, and saving Settings does not reset a value already in the file.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `ardop_address` | `127.0.0.1:8515` | gardop command host/port |
+| `ardop_bandwidth` | `2000MAX` | Last ARDOP bandwidth chosen in Connect |
+| `ardop_cwid` | `false` | Ask gardop to send a CW ID |
+| `gardop_managed` | `true` | Launch gardop unless a saved false uses an already-listening ARDOP TNC |
+| `gardop_path` | `gardop` | Override path; a missing saved path falls back to the copy next to `hammail`, then `PATH` |
+| `gardop_audio` | `auto` | gardop `--audio` backend |
+| `gardop_tx_delay_ms` | `100` | gardop PTT lead-in before the ARDOP leader |
+| `gardop_status_addr` | empty | Optional NDJSON telemetry TCP address |
+| `gardop_rig` / `gardop_rig_addr` | `none` | Legacy gardop keying; migrated into Rig Control on load |
+| `ionlink_address` | `127.0.0.1:8300` | IonLink command host/port |
+| `ionlink_bandwidth` | `2300` | Last IonLink bandwidth chosen in Connect |
+| `ionlink_managed` | ignored | Read so old files load. HamMail launches IonLink unless one is already listening. The key is not written back. |
+| `ionlink_path` | `ionlink` | Override path; otherwise companion next to `hammail`, then `PATH` |
+| `ionlink_flags` | empty | Extra ionlink flags appended at launch |
 
 ## Mailbox layout
 

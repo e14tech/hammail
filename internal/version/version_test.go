@@ -60,8 +60,8 @@ func TestStringNoDoubleV(t *testing.T) {
 		ldflags string
 		module  string
 	}{
-		{name: "ldflags with v", ldflags: "v0.6.0", module: "(devel)"},
-		{name: "ldflags already doubled", ldflags: "vv0.6.0", module: "(devel)"},
+		{name: "ldflags with v", ldflags: "v0.6.2", module: "(devel)"},
+		{name: "ldflags already doubled", ldflags: "vv0.6.2", module: "(devel)"},
 		{name: "tagged module with v", ldflags: "", module: "v0.5.0"},
 		{name: "default checkout", ldflags: "", module: "(devel)"},
 	}

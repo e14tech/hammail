@@ -4,11 +4,14 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/e14tech/hammail/internal/audio"
+	"github.com/e14tech/hammail/internal/config"
 	"github.com/e14tech/hammail/internal/ionlink"
 	"github.com/e14tech/hammail/internal/rig"
 	"github.com/e14tech/hammail/internal/tnc"
@@ -32,14 +35,25 @@ type IonLinkDialer struct {
 	Flags       string
 	Rig         rig.Controller
 	DialHz      int64
+	PTTMode     string
+	XMLRPCURL   string
+	RigctldAddr string
 	OnLog       func(string)
 	OnTelemetry func(ionlink.Telemetry)
+	Decision    LaunchDecision
+	Decided     bool
 
-	mu     sync.Mutex
-	client *ionlink.Client
-	proc   *tnc.Process
-	conn   *ionlink.Conn
+	mu      sync.Mutex
+	client  *ionlink.Client
+	proc    *tnc.Process
+	conn    *ionlink.Conn
+	started bool
+	startID uint64
+	halted  bool
 }
+
+// beforeIonLinkOnStarted is a test seam between launch and process storage.
+var beforeIonLinkOnStarted func()
 
 // Dial implements Dialer.
 func (d *IonLinkDialer) Dial(ctx context.Context, req DialRequest) (net.Conn, error) {
@@ -86,6 +100,9 @@ func (d *IonLinkDialer) Dial(ctx context.Context, req DialRequest) (net.Conn, er
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		if !d.Managed {
+			return nil, fmt.Errorf("ionlink is not listening on %s: %w", addr, err)
+		}
 		return nil, err
 	}
 
@@ -117,20 +134,62 @@ func (d *IonLinkDialer) Close() error {
 }
 
 func (d *IonLinkDialer) startManaged(ctx context.Context, addr, mycall string) error {
-	if !d.Managed {
+	decision := d.Decision
+	if !d.Decided {
+		var err error
+		decision, err = DecideIonLinkLaunch(config.Config{IonLinkAddress: addr})
+		if err != nil {
+			return err
+		}
+	} else {
+		now, err := DecideIonLinkLaunch(config.Config{IonLinkAddress: addr})
+		if err != nil {
+			return err
+		}
+		if now.Launch != decision.Launch || now.Reuse != decision.Reuse {
+			return fmt.Errorf("IonLink port state changed before ionlink could start")
+		}
+	}
+	if !decision.Launch {
+		if decision.Summary != "" {
+			d.logf("%s", decision.Summary)
+		}
+		d.Managed = false
 		return nil
 	}
+	if d.PTTMode == "xmlrpc" {
+		if err := CheckFlrigReachable(d.XMLRPCURL); err != nil {
+			return err
+		}
+	}
+	ready := tnc.LoopbackReadyAddr(addr, ionlink.DefaultCmdPort)
 	port, err := tnc.PortFromAddr(addr, ionlink.DefaultCmdPort)
 	if err != nil {
 		return err
 	}
-	path := strings.TrimSpace(d.BinaryPath)
-	if path == "" {
-		path = tnc.DefaultIonLinkPath
+	path, err := resolveIonLinkPath(d.BinaryPath, d.OnLog)
+	if err != nil {
+		return err
 	}
 	inDev, outDev := resolveIonLinkAudio(path, d.InDev, d.OutDev)
-	ready := tnc.LoopbackReadyAddr(addr, port)
+	flags := d.Flags
+	if savedIonLinkPTTMode(flags) == "" {
+		if d.PTTMode != "" {
+			flags = strings.TrimSpace(flags + " --ptt-mode " + d.PTTMode)
+		}
+		if d.XMLRPCURL != "" && !strings.Contains(flags, "--xmlrpc-url") {
+			flags = strings.TrimSpace(flags + " --xmlrpc-url " + d.XMLRPCURL)
+		}
+		if d.RigctldAddr != "" && !strings.Contains(flags, "--rigctld-addr") {
+			flags = strings.TrimSpace(flags + " --rigctld-addr " + d.RigctldAddr)
+		}
+	}
 	d.logf("Starting managed IonLink TNC %s", path)
+	d.mu.Lock()
+	d.startID++
+	id := d.startID
+	d.halted = false
+	d.mu.Unlock()
 	proc, err := tnc.Start(ctx, tnc.Spec{
 		Name: "ionlink",
 		Path: path,
@@ -141,18 +200,124 @@ func (d *IonLinkDialer) startManaged(ctx context.Context, addr, mycall string) e
 			Bandwidth: parseIonLinkBandwidth(d.Bandwidth),
 			InDev:     inDev,
 			OutDev:    outDev,
-			Flags:     d.Flags,
+			Flags:     flags,
 		}),
 		ReadyAddr: ready,
 		OnLog:     d.OnLog,
+		OnStarted: func(proc *tnc.Process) {
+			if beforeIonLinkOnStarted != nil {
+				beforeIonLinkOnStarted()
+			}
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			if d.startID != id {
+				return
+			}
+			d.proc = proc
+			d.started = true
+		},
 	})
 	if err != nil {
+		d.clearProcIfExited()
 		return err
 	}
 	d.mu.Lock()
+	halted := d.halted || d.startID != id
+	d.mu.Unlock()
+	if halted {
+		_ = proc.Stop()
+		d.clearProcIfExited()
+		return fmt.Errorf("ionlink start was stopped")
+	}
+	d.mu.Lock()
+	if d.halted || d.startID != id {
+		d.mu.Unlock()
+		_ = proc.Stop()
+		d.clearProcIfExited()
+		return fmt.Errorf("ionlink start was stopped")
+	}
 	d.proc = proc
+	d.started = true
 	d.mu.Unlock()
 	return nil
+}
+
+func (d *IonLinkDialer) clearProcIfExited() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.proc != nil && d.proc.Exited() {
+		d.proc = nil
+	}
+}
+
+// ProcessGone reports whether the ionlink process has exited or was never started.
+func (d *IonLinkDialer) ProcessGone() bool {
+	if d == nil {
+		return true
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.proc == nil || d.proc.Exited()
+}
+
+// WaitExit waits up to wait for the ionlink process to exit.
+func (d *IonLinkDialer) WaitExit(wait time.Duration) bool {
+	if d == nil {
+		return true
+	}
+	d.mu.Lock()
+	proc := d.proc
+	d.mu.Unlock()
+	if proc == nil {
+		return true
+	}
+	return proc.WaitExit(wait)
+}
+
+// KillProcess sends SIGKILL to a launched ionlink.
+func (d *IonLinkDialer) KillProcess() error {
+	if d == nil {
+		return nil
+	}
+	d.mu.Lock()
+	proc := d.proc
+	d.mu.Unlock()
+	if proc == nil {
+		return nil
+	}
+	return proc.Kill()
+}
+
+// Started reports whether this dialer started ionlink, even after it stopped.
+func (d *IonLinkDialer) Started() bool {
+	if d == nil {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.started
+}
+
+// ResolveIonLinkBinary finds the ionlink executable HamMail would launch.
+func ResolveIonLinkBinary(configured string) (string, error) {
+	return resolveIonLinkPath(configured, nil)
+}
+
+// IonLinkSupportsRigctld reports whether this ionlink advertises --rigctld-addr.
+func IonLinkSupportsRigctld(path string) bool {
+	return tnc.SupportsFlag(path, "--rigctld-addr")
+}
+
+func resolveIonLinkPath(configured string, onLog func(string)) (string, error) {
+	exe, _ := os.Executable()
+	path, missing, err := tnc.DiscoverIonLinkPath(configured, exe)
+	if missing != "" && onLog != nil && path != "" {
+		onLog("Saved ionlink path " + missing + " was missing; using " + path)
+	}
+	if err != nil {
+		return "", err
+	}
+	return path, nil
 }
 
 func resolveIonLinkAudio(path, inDev, outDev string) (string, string) {
@@ -168,15 +333,31 @@ func resolveIonLinkAudio(path, inDev, outDev string) (string, string) {
 	return inArg, outArg
 }
 
+// Launched reports whether this dialer started the ionlink process.
+func (d *IonLinkDialer) Launched() bool {
+	if d == nil {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.proc != nil
+}
+
 func (d *IonLinkDialer) stopManaged() error {
 	d.mu.Lock()
+	d.halted = true
 	proc := d.proc
-	d.proc = nil
 	d.mu.Unlock()
+	var err error
 	if proc != nil {
-		return proc.Stop()
+		err = proc.Stop()
 	}
-	return nil
+	d.mu.Lock()
+	if d.proc == proc && (err == nil || proc == nil || proc.Exited()) {
+		d.proc = nil
+	}
+	d.mu.Unlock()
+	return err
 }
 
 func (d *IonLinkDialer) qsy(ctx context.Context) error {

@@ -41,6 +41,7 @@ type TNC struct {
 	selfClose bool
 
 	ptt      transport.PTTController
+	faultFn  func(string)
 	busyFunc BusyFunc
 
 	// CRC checksum of frames and frame type prefixes is not used over TCPIP
@@ -125,7 +126,28 @@ func open(tnc *TNC, mycall, gridSquare string) error {
 //
 // If nil, the PTT request from the TNC is ignored.
 func (tnc *TNC) SetPTT(ptt transport.PTTController) {
+	tnc.mu.Lock()
 	tnc.ptt = ptt
+	tnc.mu.Unlock()
+}
+
+func (tnc *TNC) pttController() transport.PTTController {
+	tnc.mu.Lock()
+	defer tnc.mu.Unlock()
+	return tnc.ptt
+}
+
+// SetFaultHandler receives asynchronous FAULT lines from the TNC.
+func (tnc *TNC) SetFaultHandler(fn func(string)) {
+	tnc.mu.Lock()
+	tnc.faultFn = fn
+	tnc.mu.Unlock()
+}
+
+func (tnc *TNC) faultHandler() func(string) {
+	tnc.mu.Lock()
+	defer tnc.mu.Unlock()
+	return tnc.faultFn
 }
 
 func (tnc *TNC) init() (err error) {
@@ -173,19 +195,31 @@ func (tnc *TNC) init() (err error) {
 	return nil
 }
 
-func decodeTNCStream(fType byte, rd *bufio.Reader, isTCP bool, frames chan<- frame, errors chan<- error) {
+func decodeTNCStream(fType byte, rd *bufio.Reader, isTCP bool, frames chan<- frame, errors chan<- error, closed <-chan struct{}) {
 	for {
 		frame, err := readFrameOfType(fType, rd, isTCP)
 		if err != nil {
-			errors <- err
+			select {
+			case errors <- err:
+			case <-closed:
+				return
+			}
 		} else {
-			frames <- frame
+			select {
+			case frames <- frame:
+			case <-closed:
+				return
+			}
 		}
 
-		if err == io.EOF {
-			break
+		if err != nil && !recoverableFrameError(err) {
+			return
 		}
 	}
+}
+
+func recoverableFrameError(err error) bool {
+	return errors.Is(err, ErrChecksumMismatch)
 }
 
 func (tnc *TNC) runControlLoop() error {
@@ -196,10 +230,10 @@ func (tnc *TNC) runControlLoop() error {
 	errors := make(chan error)
 
 	if tnc.isTCP {
-		go decodeTNCStream('c', rd, tnc.isTCP, frames, errors)
-		go decodeTNCStream('d', bufio.NewReader(tnc.dataConn), tnc.isTCP, frames, errors)
+		go decodeTNCStream('c', rd, tnc.isTCP, frames, errors, tnc.closedCh)
+		go decodeTNCStream('d', bufio.NewReader(tnc.dataConn), tnc.isTCP, frames, errors, tnc.closedCh)
 	} else {
-		go decodeTNCStream('*', rd, false, frames, errors)
+		go decodeTNCStream('*', rd, false, frames, errors, tnc.closedCh)
 	}
 
 	go func() {
@@ -211,7 +245,7 @@ func (tnc *TNC) runControlLoop() error {
 			case err = <-errors:
 			}
 
-			if _, ok := err.(*net.OpError); err == io.EOF || ok {
+			if err != nil && !recoverableFrameError(err) {
 				break
 			} else if err != nil {
 				if debugEnabled() {
@@ -252,8 +286,10 @@ func (tnc *TNC) runControlLoop() error {
 			msg := line.Parsed()
 			switch msg.cmd {
 			case cmdPTT:
-				if tnc.ptt != nil {
-					tnc.ptt.SetPTT(msg.Bool())
+				if ptt := tnc.pttController(); ptt != nil {
+					if err := ptt.SetPTT(msg.Bool()); err != nil {
+						log.Printf("PTT %v failed: %v", msg.Bool(), err)
+					}
 				}
 			case cmdDisconnected:
 				tnc.setState(Disconnected)
@@ -269,6 +305,10 @@ func (tnc *TNC) runControlLoop() error {
 				}
 			case cmdBusy:
 				tnc.setBusy(msg.value.(bool))
+			case cmdFault:
+				if fn := tnc.faultHandler(); fn != nil {
+					fn(msg.String())
+				}
 			}
 
 			if debugEnabled() {

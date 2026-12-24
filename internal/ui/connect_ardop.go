@@ -41,6 +41,7 @@ type ardopConnectDialog struct {
 	table     *qt.QTableWidget
 	call      *qt.QLineEdit
 	freq      *qt.QLineEdit
+	bandwidth *qt.QComboBox
 	connect   *qt.QPushButton
 
 	monitorBox    *qt.QWidget
@@ -65,6 +66,7 @@ type ardopTarget struct {
 	Callsign  string
 	DialKHz   float64
 	Transport string
+	Bandwidth string
 }
 
 const (
@@ -139,8 +141,11 @@ func newARDOPConnectDialog(parent *qt.QWidget, cfg config.Config, transport stri
 	d.call = qt.NewQLineEdit3("")
 	d.freq = qt.NewQLineEdit3("")
 	d.freq.SetPlaceholderText("Dial frequency in kHz")
+	d.bandwidth = qt.NewQComboBox2()
 	form.AddRow3("Target Callsign", d.call.QWidget)
 	form.AddRow3("Dial Frequency (kHz)", d.freq.QWidget)
+	form.AddRow3("Bandwidth", d.bandwidth.QWidget)
+	d.reloadBandwidthChoices()
 
 	d.monitorBox = qt.NewQWidget(d.dialog.QWidget)
 	monitorLayout := qt.NewQVBoxLayout(d.monitorBox)
@@ -161,6 +166,7 @@ func newARDOPConnectDialog(parent *qt.QWidget, cfg config.Config, transport stri
 	btnRow.AddWidget(cancel.QWidget)
 	btnRow.AddWidget(d.connect.QWidget)
 
+	d.transport.OnCurrentTextChanged(func(string) { d.reloadBandwidthChoices() })
 	d.search.OnTextChanged(func(string) { d.applyFilter() })
 	d.band.OnCurrentTextChanged(func(string) { d.applyFilter() })
 	d.sortBy.OnCurrentTextChanged(func(string) { d.applyFilter() })
@@ -209,7 +215,40 @@ func (d *ardopConnectDialog) target() (ardopTarget, error) {
 		}
 		dial = v
 	}
-	return ardopTarget{Callsign: call, DialKHz: dial, Transport: transportFromLabel(d.transport.CurrentText())}, nil
+	return ardopTarget{
+		Callsign:  call,
+		DialKHz:   dial,
+		Transport: transportFromLabel(d.transport.CurrentText()),
+		Bandwidth: strings.TrimSpace(d.bandwidth.CurrentText()),
+	}, nil
+}
+
+func (d *ardopConnectDialog) reloadBandwidthChoices() {
+	if d.bandwidth == nil {
+		return
+	}
+	transport := transportFromLabel(d.transport.CurrentText())
+	current := strings.TrimSpace(d.bandwidth.CurrentText())
+	d.bandwidth.Clear()
+	if transport == config.TransportIonLink {
+		d.bandwidth.AddItems(config.IonLinkBandwidths)
+		if current == "500" || current == "2300" {
+			d.bandwidth.SetCurrentText(current)
+			return
+		}
+		d.bandwidth.SetCurrentText(d.cfg.IonLinkBandwidth)
+		return
+	}
+	d.bandwidth.AddItems(config.ARDOPBandwidths)
+	if current != "" {
+		for _, bw := range config.ARDOPBandwidths {
+			if strings.EqualFold(current, bw) {
+				d.bandwidth.SetCurrentText(bw)
+				return
+			}
+		}
+	}
+	d.bandwidth.SetCurrentText(d.cfg.ARDOPBandwidth)
 }
 
 func transportLabelFor(transport string, cfg config.Config) string {
