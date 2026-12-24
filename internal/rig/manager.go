@@ -79,14 +79,19 @@ func (m *Manager) Stop() error {
 	}
 	m.mu.Lock()
 	proc := m.proc
-	m.proc = nil
-	m.active = false
-	m.cfg = ManagedConfig{}
 	m.mu.Unlock()
+	var err error
 	if proc != nil {
-		return proc.Stop()
+		err = proc.Stop()
 	}
-	return nil
+	m.mu.Lock()
+	if m.proc == proc && (err == nil || proc == nil || proc.Exited()) {
+		m.proc = nil
+		m.active = false
+		m.cfg = ManagedConfig{}
+	}
+	m.mu.Unlock()
+	return err
 }
 
 // Running reports whether a managed rigctld process is active.

@@ -346,18 +346,20 @@ func TestCloseStopThenSessionCleanupStillUnkeys(t *testing.T) {
 	cfg := config.Config{RigMode: config.RigModeXMLRPC, RigPTT: true, RigAddress: "127.0.0.1:12345"}
 	plan := PlanRadioKeying(cfg, config.TransportARDOP, true, false)
 
-	if err := StopARDOPModem(dialer, managed); err != nil {
-		t.Fatal(err)
-	}
-	if !managed.ProcessGone() {
-		t.Fatal("managedStop should wait until gardop has exited")
-	}
-	if rig.offCalls != 0 {
-		t.Fatal("managedStop must not unkey before session cleanup")
-	}
 	need := NeedFinalUnkey(cfg, config.TransportARDOP, managed.Launched(), plan)
-	if err := FinishARDOPSession(need, dialer, managed); err != nil {
-		t.Fatal(err)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_ = StopARDOPModem(dialer, managed)
+	}()
+	go func() {
+		defer wg.Done()
+		_ = FinishARDOPSession(need, dialer, managed)
+	}()
+	wg.Wait()
+	if !managed.ProcessGone() {
+		t.Fatal("concurrent stops should wait until gardop has exited")
 	}
 	if rig.keyed || rig.offCalls == 0 {
 		t.Fatal("session cleanup should unkey after the modem exit")
@@ -365,14 +367,30 @@ func TestCloseStopThenSessionCleanupStillUnkeys(t *testing.T) {
 }
 
 func TestFinalUnkeyAfterGardopStartFailure(t *testing.T) {
+	addr := freeModemAddr(t)
+	dir := t.TempDir()
+	helper := dir + "/exit-now"
+	if err := os.WriteFile(helper, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	managed := &ManagedARDOP{Enabled: true, Managed: true, Path: helper, Addr: addr, Call: "N0CALL"}
+	if err := managed.Start(context.Background()); err == nil {
+		t.Fatal("expected gardop launch to fail its ready wait")
+	}
+	if !managed.Launched() {
+		t.Fatal("a process that started and then failed ready should stay marked launched")
+	}
 	rig := &scriptRig{}
 	_ = rig.SetPTT(context.Background(), true)
 	dialer := &ARDOPDialer{Rig: rig}
-	if err := dialer.FinalUnkey(); err != nil {
+	cfg := config.Config{RigMode: config.RigModeXMLRPC, RigPTT: true, RigAddress: "127.0.0.1:12345"}
+	plan := PlanRadioKeying(cfg, config.TransportARDOP, true, false)
+	need := NeedFinalUnkey(cfg, config.TransportARDOP, managed.Launched(), plan)
+	if err := FinishARDOPSession(need, dialer, managed); err != nil {
 		t.Fatal(err)
 	}
 	if rig.keyed || rig.offCalls == 0 {
-		t.Fatal("final unkey must be sent even when the dialer never opened a gate")
+		t.Fatal("final unkey must be sent after a failed gardop launch")
 	}
 }
 

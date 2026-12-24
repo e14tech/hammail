@@ -131,8 +131,9 @@ func (d *sessionDialog) warnStuckTransmit() {
 	if d == nil {
 		return
 	}
-	d.status.SetText(session.StuckTransmitWarning())
-	d.log.AppendPlainText(session.StuckTransmitWarning())
+	text := "The radio may still be transmitting. Check the radio and turn it off if needed."
+	d.status.SetText(text)
+	d.log.AppendPlainText(text)
 }
 
 func (d *sessionDialog) finish(err error) {

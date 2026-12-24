@@ -38,6 +38,8 @@ type ManagedARDOP struct {
 	cancel   context.CancelFunc
 	tcpSeen  bool
 	launched bool
+	startID  uint64
+	halted   bool
 }
 
 // Start launches gardop when managed mode is enabled.
@@ -128,12 +130,26 @@ func (m *ManagedARDOP) Start(ctx context.Context) error {
 
 	stdoutHandler := m.OnEvent
 	useStdout := stdoutHandler != nil && statusAddr == ""
+	m.mu.Lock()
+	m.startID++
+	id := m.startID
+	m.halted = false
+	m.mu.Unlock()
 	spec := tnc.Spec{
 		Name:      "gardop",
 		Path:      path,
 		Args:      tnc.GardopArgs(cfg),
 		ReadyAddr: tnc.LoopbackReadyAddr(addr, port),
 		OnLog:     m.OnLog,
+		OnStarted: func(proc *tnc.Process) {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if m.halted || m.startID != id {
+				return
+			}
+			m.proc = proc
+			m.launched = true
+		},
 	}
 	if useStdout || stdoutHandler != nil {
 		spec.OnStdoutLine = func(line string) {
@@ -154,19 +170,31 @@ func (m *ManagedARDOP) Start(ctx context.Context) error {
 	}
 	proc, err := tnc.Start(ctx, spec)
 	if err != nil {
-		if tnc.ProcessWasStarted(err) {
-			m.mu.Lock()
-			m.launched = true
-			m.mu.Unlock()
-		}
+		m.clearProcIfExited()
 		if m.Rig != "" && m.Rig != tnc.GardopRigNone {
 			return fmt.Errorf("gardop could not start or could not reach rig control at %s: %w", m.RigAddr, err)
 		}
 		return err
 	}
 
+	m.mu.Lock()
+	halted := m.halted || m.startID != id
+	m.mu.Unlock()
+	if halted {
+		_ = proc.Stop()
+		m.clearProcIfExited()
+		return fmt.Errorf("gardop start was stopped")
+	}
+
 	telCtx, cancel := context.WithCancel(context.Background())
 	m.mu.Lock()
+	if m.halted || m.startID != id {
+		m.mu.Unlock()
+		cancel()
+		_ = proc.Stop()
+		m.clearProcIfExited()
+		return fmt.Errorf("gardop start was stopped")
+	}
 	m.proc = proc
 	m.cancel = cancel
 	m.launched = true
@@ -198,6 +226,7 @@ func (m *ManagedARDOP) Stop() error {
 		return nil
 	}
 	m.mu.Lock()
+	m.halted = true
 	proc := m.proc
 	cancel := m.cancel
 	m.cancel = nil
@@ -211,11 +240,19 @@ func (m *ManagedARDOP) Stop() error {
 		err = proc.Stop()
 	}
 	m.mu.Lock()
-	if m.proc == proc {
+	if m.proc == proc && (err == nil || proc == nil || proc.Exited()) {
 		m.proc = nil
 	}
 	m.mu.Unlock()
 	return err
+}
+
+func (m *ManagedARDOP) clearProcIfExited() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.proc != nil && m.proc.Exited() {
+		m.proc = nil
+	}
 }
 
 // ManagedARDOPFromConfig builds a managed gardop launcher from settings.

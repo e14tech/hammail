@@ -58,6 +58,21 @@ type Spec struct {
 	StopTimeout  time.Duration
 	OnLog        func(string)
 	OnStdoutLine func(string)
+	OnStarted    func(*Process)
+}
+
+// Test hooks. Production leaves these nil.
+var (
+	stopHook   func(*Process) error
+	killHook   func(*Process) error
+	exitedHook func(*Process) bool
+)
+
+// SetProcessHooksForTest replaces stop, kill, and exit checks. Nil restores them.
+func SetProcessHooksForTest(stop func(*Process) error, kill func(*Process) error, exited func(*Process) bool) {
+	stopHook = stop
+	killHook = kill
+	exitedHook = exited
 }
 
 // Process is a running managed TNC.
@@ -116,9 +131,15 @@ func Start(ctx context.Context, spec Spec) (*Process, error) {
 	go p.wait()
 
 	p.logf("Started %s pid %d: %s %s", spec.Name, cmd.Process.Pid, spec.Path, strings.Join(spec.Args, " "))
+	if spec.OnStarted != nil {
+		spec.OnStarted(p)
+	}
 
 	if err := p.waitReady(ctx); err != nil {
-		_ = p.Stop()
+		stopErr := p.Stop()
+		if stopErr != nil {
+			err = errors.Join(err, stopErr)
+		}
 		return nil, &StartError{Started: true, Err: err}
 	}
 	p.logf("%s is listening on %s", spec.Name, spec.ReadyAddr)
@@ -218,6 +239,9 @@ func (p *Process) Stderr() []string {
 
 // Stop sends SIGTERM, then SIGKILL if the process does not exit.
 func (p *Process) Stop() error {
+	if stopHook != nil {
+		return stopHook(p)
+	}
 	if p == nil || p.cmd == nil || p.cmd.Process == nil {
 		return nil
 	}
@@ -268,6 +292,9 @@ func (p *Process) stopOnce() error {
 
 // Kill sends SIGKILL. The caller still waits for a confirmed exit.
 func (p *Process) Kill() error {
+	if killHook != nil {
+		return killHook(p)
+	}
 	if p == nil || p.cmd == nil || p.cmd.Process == nil {
 		return nil
 	}
@@ -276,6 +303,9 @@ func (p *Process) Kill() error {
 
 // Exited reports whether the process has been reaped.
 func (p *Process) Exited() bool {
+	if exitedHook != nil {
+		return exitedHook(p)
+	}
 	if p == nil {
 		return true
 	}

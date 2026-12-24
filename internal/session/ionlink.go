@@ -47,6 +47,8 @@ type IonLinkDialer struct {
 	proc    *tnc.Process
 	conn    *ionlink.Conn
 	started bool
+	startID uint64
+	halted  bool
 }
 
 // Dial implements Dialer.
@@ -179,6 +181,11 @@ func (d *IonLinkDialer) startManaged(ctx context.Context, addr, mycall string) e
 		}
 	}
 	d.logf("Starting managed IonLink TNC %s", path)
+	d.mu.Lock()
+	d.startID++
+	id := d.startID
+	d.halted = false
+	d.mu.Unlock()
 	proc, err := tnc.Start(ctx, tnc.Spec{
 		Name: "ionlink",
 		Path: path,
@@ -193,20 +200,47 @@ func (d *IonLinkDialer) startManaged(ctx context.Context, addr, mycall string) e
 		}),
 		ReadyAddr: ready,
 		OnLog:     d.OnLog,
+		OnStarted: func(proc *tnc.Process) {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			if d.halted || d.startID != id {
+				return
+			}
+			d.proc = proc
+			d.started = true
+		},
 	})
 	if err != nil {
-		if tnc.ProcessWasStarted(err) {
-			d.mu.Lock()
-			d.started = true
-			d.mu.Unlock()
-		}
+		d.clearProcIfExited()
 		return err
 	}
 	d.mu.Lock()
+	halted := d.halted || d.startID != id
+	d.mu.Unlock()
+	if halted {
+		_ = proc.Stop()
+		d.clearProcIfExited()
+		return fmt.Errorf("ionlink start was stopped")
+	}
+	d.mu.Lock()
+	if d.halted || d.startID != id {
+		d.mu.Unlock()
+		_ = proc.Stop()
+		d.clearProcIfExited()
+		return fmt.Errorf("ionlink start was stopped")
+	}
 	d.proc = proc
 	d.started = true
 	d.mu.Unlock()
 	return nil
+}
+
+func (d *IonLinkDialer) clearProcIfExited() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.proc != nil && d.proc.Exited() {
+		d.proc = nil
+	}
 }
 
 // ProcessGone reports whether the ionlink process has exited or was never started.
@@ -290,6 +324,7 @@ func (d *IonLinkDialer) Launched() bool {
 
 func (d *IonLinkDialer) stopManaged() error {
 	d.mu.Lock()
+	d.halted = true
 	proc := d.proc
 	d.mu.Unlock()
 	var err error
@@ -297,7 +332,7 @@ func (d *IonLinkDialer) stopManaged() error {
 		err = proc.Stop()
 	}
 	d.mu.Lock()
-	if d.proc == proc {
+	if d.proc == proc && (err == nil || proc == nil || proc.Exited()) {
 		d.proc = nil
 	}
 	d.mu.Unlock()
