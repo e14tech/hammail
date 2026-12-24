@@ -1,4 +1,4 @@
-VERSION ?= 0.6.2
+VERSION ?= 0.6.3
 GO ?= go
 DIST ?= dist
 GARDOP_REPO ?= https://github.com/e14tech/gardop.git

@@ -71,7 +71,7 @@ func TestFormatTelemetry(t *testing.T) {
 		HasSNR:    true,
 		SNR:       9.5,
 		HasGear:   true,
-		Gear:      3,
+		Gear:      "3",
 		HasPTT:    true,
 		PTT:       true,
 		HasBuffer: true,
@@ -79,6 +79,19 @@ func TestFormatTelemetry(t *testing.T) {
 	})
 	if !strings.Contains(got, "SNR 9.5 dB") || !strings.Contains(got, "Gear 3") || !strings.Contains(got, "PTT ON") || !strings.Contains(got, "Buffer 4") {
 		t.Fatalf("FormatTelemetry = %q", got)
+	}
+
+	missing := FormatTelemetry(ionlink.Telemetry{})
+	if strings.Contains(missing, "PTT off") || strings.Contains(missing, "idle") || strings.Contains(missing, "Gear 0") {
+		t.Fatalf("unreported FormatTelemetry = %q, want dashes", missing)
+	}
+	if !strings.Contains(missing, "PTT —") || !strings.Contains(missing, "Busy —") {
+		t.Fatalf("unreported FormatTelemetry = %q", missing)
+	}
+
+	busy := FormatTelemetry(ionlink.Telemetry{HasBusy: true, Busy: true, HasGear: true, Gear: "L"})
+	if !strings.Contains(busy, "Busy ON") || !strings.Contains(busy, "Gear L") {
+		t.Fatalf("busy/gear FormatTelemetry = %q", busy)
 	}
 }
 

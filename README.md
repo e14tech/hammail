@@ -1,6 +1,6 @@
 # HamMail
 
-HamMail is a standalone, cross-platform native desktop Winlink mailbox. Version 0.6.2 keeps ARDOP sessions on the companion `gardop` TNC, uses the calling-station B2F role for every outgoing connect, and limits Settings radio setup to audio devices and Rig Control.
+HamMail is a standalone, cross-platform native desktop Winlink mailbox. Version 0.6.3 keeps ARDOP sessions on the companion `gardop` TNC, uses the calling-station B2F role for every outgoing connect, and limits Settings radio setup to audio devices and Rig Control.
 
 It is a Qt 6 GUI application written in Go. Mailbox, configuration, session, rig, RMS list, propagation, IonLink, and managed-TNC logic live in packages that can be unit-tested without a display server. The Qt UI itself needs Qt 6 development files.
 
@@ -50,10 +50,10 @@ make bundle
 
 The archive `hammail-<version>-companion.tar.gz` contains `hammail`, `gardop`, `LICENSE`, `THIRD_PARTY_LICENSES`, `LICENSE.gardop`, and `THIRD_PARTY_LICENSES.gardop` in the archive root. Both `make bundle` and `scripts/bundle-release.sh` require the built gardop `LICENSE` to match `LICENSE.gardop`. They ship `THIRD_PARTY_LICENSES.gardop` from the source tree that was built. If that file differs from the repo copy, a default clone fails, while `GARDOP_SRC` or a sibling checkout warns and still ships the source-tree file. The bundle does not ship IonLink.
 
-The About dialog, `--version`, Winlink session identification, and HTTP User-Agent strings all use the same version helper. `hammail --version` keeps its first line as `hammail <version>`, then prints the copyright, `License: BSD-3-Clause`, and a short Built with table of Go, the go.mod modules, and Qt 6. `hammail --licenses` prints the complete table and the full license texts. Help → About HamMail shows the HamMail credit and a short list of main components, with tabs for gardop (shipped in the bundle) and IonLink (installed separately). **Show all components** reveals the complete list, and selecting a component shows its license text. A local `go build` from a checkout reports `0.6.2`. Tagged module builds use `runtime/debug.ReadBuildInfo()`. Release builds can stamp a version with:
+The About dialog, `--version`, Winlink session identification, and HTTP User-Agent strings all use the same version helper. `hammail --version` keeps its first line as `hammail <version>`, then prints the copyright, `License: BSD-3-Clause`, and a short Built with table of Go, the go.mod modules, and Qt 6. `hammail --licenses` prints the complete table and the full license texts. Help → About HamMail shows the HamMail credit and a short list of main components, with tabs for gardop (shipped in the bundle) and IonLink (installed separately). **Show all components** reveals the complete list, and selecting a component shows its license text. A local `go build` from a checkout reports `0.6.3`. Tagged module builds use `runtime/debug.ReadBuildInfo()`. Release builds can stamp a version with:
 
 ```bash
-go build -ldflags "-X github.com/e14tech/hammail/internal/version.buildVersion=0.6.2" -o hammail ./cmd/hammail
+go build -ldflags "-X github.com/e14tech/hammail/internal/version.buildVersion=0.6.3" -o hammail ./cmd/hammail
 ```
 
 Pure-Go packages can be tested without Qt:

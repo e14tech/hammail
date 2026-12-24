@@ -396,7 +396,7 @@ func Filter(channels []Channel, query, band string) []Channel {
 	band = strings.TrimSpace(band)
 	var out []Channel
 	for _, ch := range channels {
-		if band != "" && band != "All" && ch.Band != band {
+		if band != "" && band != "All" && band != "All bands" && ch.Band != band {
 			continue
 		}
 		if query != "" && !channelMatches(ch, query) {
@@ -435,7 +435,12 @@ func SortByDistance(channels []Channel) {
 	})
 }
 
-// Bands returns the distinct band labels present in channels, plus "All".
+// BandOrder returns the amateur-band sort key used by the gateway list.
+func BandOrder(band string) int {
+	return bandOrder(band)
+}
+
+// Bands returns the distinct band labels present in channels, plus "All bands".
 func Bands(channels []Channel) []string {
 	seen := map[string]bool{}
 	var bands []string
@@ -449,7 +454,7 @@ func Bands(channels []Channel) []string {
 	sort.Slice(bands, func(i, j int) bool {
 		return bandOrder(bands[i]) < bandOrder(bands[j])
 	})
-	return append([]string{"All"}, bands...)
+	return append([]string{"All bands"}, bands...)
 }
 
 func bandOrder(band string) int {

@@ -6,26 +6,28 @@ import (
 
 	qt "github.com/mappu/miqt/qt6"
 
+	"github.com/e14tech/hammail/internal/ionlink"
 	"github.com/e14tech/hammail/internal/session"
 	"github.com/e14tech/hammail/internal/telemetry"
 )
 
 type sessionDialog struct {
-	dialog     *qt.QDialog
-	status     *qt.QLabel
-	telemetry  *qt.QLabel
-	progress   *qt.QProgressBar
-	log        *qt.QPlainTextEdit
-	abort      *qt.QPushButton
-	monitor    *tncMonitorPanel
-	cancel     context.CancelFunc
-	onClosed   func()
-	finished   bool
-	failed     bool
-	closed     bool
-	stuckShown bool
-	errShown   bool
-	completed  bool
+	dialog            *qt.QDialog
+	status            *qt.QLabel
+	telemetry         *qt.QLabel
+	progress          *qt.QProgressBar
+	log               *qt.QPlainTextEdit
+	abort             *qt.QPushButton
+	monitor           *tncMonitorPanel
+	cancel            context.CancelFunc
+	onClosed          func()
+	finished          bool
+	failed            bool
+	closed            bool
+	stuckShown        bool
+	errShown          bool
+	completed         bool
+	lastIonLinkStatus string
 }
 
 func newSessionDialog(parent *qt.QWidget, cancel context.CancelFunc) *sessionDialog {
@@ -99,6 +101,24 @@ func (d *sessionDialog) notifyClosed() {
 func (d *sessionDialog) applyTelemetry(ev telemetry.Event) {
 	if d != nil && d.monitor != nil {
 		d.monitor.applyEvent(ev)
+	}
+}
+
+func (d *sessionDialog) applyIonLinkStatus(text string, tel ionlink.Telemetry) {
+	if d == nil {
+		return
+	}
+	if d.telemetry != nil {
+		d.telemetry.SetText(text)
+	}
+	if text != "" && text != d.lastIonLinkStatus {
+		if d.log != nil {
+			d.log.AppendPlainText(text)
+		}
+		d.lastIonLinkStatus = text
+	}
+	if d.monitor != nil {
+		d.monitor.applyIonLink(tel)
 	}
 }
 

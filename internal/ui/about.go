@@ -7,6 +7,8 @@ import (
 	"github.com/e14tech/hammail/internal/version"
 )
 
+const aboutNoteHeight = 48
+
 func showAbout(parent *qt.QWidget) {
 	dlg := qt.NewQDialog(parent)
 	dlg.SetWindowTitle("About HamMail")
@@ -41,11 +43,12 @@ func showAbout(parent *qt.QWidget) {
 	hammailAll := licenses.AboutComponents(version.String(), qtVersion)
 	gardopAll := licenses.GardopAboutComponents()
 	ionlinkAll := licenses.IonLinkAboutComponents()
+	widths := aboutColumnWidths(dlg.QWidget, hammailAll, gardopAll, ionlinkAll)
 
 	tabs := qt.NewQTabWidget(dlg.QWidget)
-	tabs.AddTab(aboutTab(hammailAll, licenses.ShortAboutComponents(hammailAll, licenses.HamMailShortNames()...), ""), "HamMail")
-	tabs.AddTab(aboutTab(gardopAll, licenses.ShortAboutComponents(gardopAll, licenses.GardopShortNames()...), "gardop is shipped in the HamMail bundle."), "gardop")
-	tabs.AddTab(aboutTab(ionlinkAll, licenses.ShortAboutComponents(ionlinkAll, licenses.IonLinkShortNames()...), "IonLink is installed separately and is not shipped in the HamMail bundle."), "IonLink")
+	tabs.AddTab(aboutTab(hammailAll, licenses.ShortAboutComponents(hammailAll, licenses.HamMailShortNames()...), "", widths), "HamMail")
+	tabs.AddTab(aboutTab(gardopAll, licenses.ShortAboutComponents(gardopAll, licenses.GardopShortNames()...), "gardop is shipped in the HamMail bundle.", widths), "gardop")
+	tabs.AddTab(aboutTab(ionlinkAll, licenses.ShortAboutComponents(ionlinkAll, licenses.IonLinkShortNames()...), "IonLink is installed separately and is not shipped in the HamMail bundle.", widths), "IonLink")
 	layout.AddWidget(tabs.QWidget)
 
 	btnRow := qt.NewQHBoxLayout2()
@@ -62,18 +65,43 @@ func showAbout(parent *qt.QWidget) {
 	dlg.Exec()
 }
 
-func aboutTab(all, short []licenses.Component, note string) *qt.QWidget {
+func aboutColumnWidths(widget *qt.QWidget, lists ...[]licenses.Component) [3]int {
+	metrics := widget.FontMetrics()
+	widths := [3]int{
+		metrics.HorizontalAdvance("Component") + 24,
+		metrics.HorizontalAdvance("Version") + 24,
+		metrics.HorizontalAdvance("License") + 24,
+	}
+	if widths[1] < 220 {
+		widths[1] = 220
+	}
+	for _, list := range lists {
+		for _, c := range list {
+			if w := metrics.HorizontalAdvance(c.Name) + 24; w > widths[0] {
+				widths[0] = w
+			}
+			if w := metrics.HorizontalAdvance(c.Version) + 24; w > widths[1] {
+				widths[1] = w
+			}
+			if w := metrics.HorizontalAdvance(c.License) + 24; w > widths[2] {
+				widths[2] = w
+			}
+		}
+	}
+	return widths
+}
+
+func aboutTab(all, short []licenses.Component, note string, widths [3]int) *qt.QWidget {
 	page := qt.NewQWidget2()
 	layout := qt.NewQVBoxLayout(page)
 	page.SetLayout(layout.QLayout)
 
-	if note != "" {
-		label := qt.NewQLabel3(note)
-		label.SetWordWrap(true)
-		label.SetSizePolicy2(qt.QSizePolicy__Preferred, qt.QSizePolicy__Maximum)
-		label.SetTextInteractionFlags(qt.TextSelectableByMouse | qt.TextSelectableByKeyboard)
-		layout.AddWidget(label.QWidget)
-	}
+	label := qt.NewQLabel3(note)
+	label.SetWordWrap(true)
+	label.SetAlignment(qt.AlignTop | qt.AlignLeft)
+	label.SetFixedHeight(aboutNoteHeight)
+	label.SetTextInteractionFlags(qt.TextSelectableByMouse | qt.TextSelectableByKeyboard)
+	layout.AddWidget(label.QWidget)
 
 	showAll := qt.NewQCheckBox3("Show all components")
 	layout.AddWidget(showAll.QWidget)
@@ -86,13 +114,14 @@ func aboutTab(all, short []licenses.Component, note string) *qt.QWidget {
 	table.SetSelectionMode(qt.QAbstractItemView__SingleSelection)
 	table.SetEditTriggers(qt.QAbstractItemView__NoEditTriggers)
 	table.VerticalHeader().SetVisible(false)
-	table.HorizontalHeader().SetSectionResizeMode2(0, qt.QHeaderView__ResizeToContents)
-	table.HorizontalHeader().SetSectionResizeMode2(1, qt.QHeaderView__ResizeToContents)
 	table.HorizontalHeader().SetStretchLastSection(true)
 	table.SetTabKeyNavigation(true)
 	table.SetTextElideMode(qt.ElideNone)
 	table.SetWordWrap(false)
 	table.SetMinimumWidth(560)
+	table.SetColumnWidth(0, widths[0])
+	table.SetColumnWidth(1, widths[1])
+	table.SetColumnWidth(2, widths[2])
 
 	view := qt.NewQTextEdit(split.QWidget)
 	view.SetReadOnly(true)
@@ -117,10 +146,9 @@ func aboutTab(all, short []licenses.Component, note string) *qt.QWidget {
 				selected = i
 			}
 		}
-		table.ResizeColumnsToContents()
-		if table.ColumnWidth(1) < 220 {
-			table.SetColumnWidth(1, 220)
-		}
+		table.SetColumnWidth(0, widths[0])
+		table.SetColumnWidth(1, widths[1])
+		table.SetColumnWidth(2, widths[2])
 		if len(comps) == 0 {
 			view.SetPlainText("")
 			return

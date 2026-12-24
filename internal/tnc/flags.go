@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 const flagProbeTimeout = 2 * time.Second
@@ -36,16 +37,40 @@ func BinaryHelp(path string) string {
 }
 
 // SupportsFlag reports whether help text advertises a long flag such as --status-json.
+// Go's flag package prints one dash; other programs print two. The name is matched
+// as a whole word so "status" does not match "-status-json".
 func SupportsFlag(path, flagName string) bool {
-	flagName = strings.TrimSpace(flagName)
-	if flagName == "" {
+	return HelpHasFlag(BinaryHelp(path), flagName)
+}
+
+// HelpHasFlag reports whether help text advertises flagName with one or two
+// leading dashes, or as a bare name. The match is a whole word.
+func HelpHasFlag(help, flagName string) bool {
+	name := strings.TrimSpace(flagName)
+	name = strings.TrimLeft(name, "-")
+	if name == "" {
 		return false
 	}
-	if !strings.HasPrefix(flagName, "-") {
-		flagName = "--" + flagName
+	for i := 0; i < len(help); {
+		if !isFlagNameByte(help[i]) {
+			i++
+			continue
+		}
+		start := i
+		for i < len(help) && isFlagNameByte(help[i]) {
+			i++
+		}
+		token := help[start:i]
+		token = strings.TrimLeft(token, "-")
+		if token == name {
+			return true
+		}
 	}
-	help := BinaryHelp(path)
-	return strings.Contains(help, flagName)
+	return false
+}
+
+func isFlagNameByte(b byte) bool {
+	return b == '-' || b == '_' || unicode.IsLetter(rune(b)) || unicode.IsDigit(rune(b))
 }
 
 func probeHelp(path string) string {

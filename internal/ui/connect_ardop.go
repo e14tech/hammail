@@ -3,7 +3,6 @@ package ui
 import (
 	"context"
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -12,6 +11,7 @@ import (
 	"github.com/mappu/miqt/qt6/mainthread"
 
 	"github.com/e14tech/hammail/internal/config"
+	"github.com/e14tech/hammail/internal/ionlink"
 	"github.com/e14tech/hammail/internal/prop"
 	"github.com/e14tech/hammail/internal/rmslist"
 	"github.com/e14tech/hammail/internal/telemetry"
@@ -49,11 +49,18 @@ type ardopConnectDialog struct {
 	monitorPop    *qt.QPushButton
 	monitor       *tncMonitorPanel
 	onPopOut      func()
+	onSize        func(width, height int)
 
-	cfg      config.Config
-	channels []gatewayRow
-	visible  []gatewayRow
-	solarNow prop.Conditions
+	cfg            config.Config
+	channels       []gatewayRow
+	visible        []gatewayRow
+	solarNow       prop.Conditions
+	sortCol        int
+	sortDesc       bool
+	updatingSort   bool
+	selectedKey    string
+	monitorPinned  bool
+	monitorHasData bool
 }
 
 type gatewayRow struct {
@@ -76,11 +83,13 @@ const (
 
 func newARDOPConnectDialog(parent *qt.QWidget, cfg config.Config, transport string) *ardopConnectDialog {
 	d := &ardopConnectDialog{
-		dialog: qt.NewQDialog(parent),
-		cfg:    cfg,
+		dialog:   qt.NewQDialog(parent),
+		cfg:      cfg,
+		sortCol:  colReliab,
+		sortDesc: true,
 	}
 	d.dialog.SetWindowTitle("Connect")
-	d.dialog.Resize(1080, 860)
+	d.dialog.SetSizeGripEnabled(true)
 
 	layout := qt.NewQVBoxLayout(d.dialog.QWidget)
 	d.dialog.SetLayout(layout.QLayout)
@@ -105,12 +114,14 @@ func newARDOPConnectDialog(parent *qt.QWidget, cfg config.Config, transport stri
 	d.search = qt.NewQLineEdit3("")
 	d.search.SetPlaceholderText("Search callsign, grid, band, or frequency")
 	d.band = qt.NewQComboBox2()
-	d.band.AddItem("All")
+	d.band.AddItem(bandAllLabel)
+	sortLabel := qt.NewQLabel5("Sort by", d.dialog.QWidget)
 	d.sortBy = qt.NewQComboBox2()
 	d.sortBy.AddItems([]string{"Reliability", "Distance", "Frequency", "Callsign"})
-	d.refresh = qt.NewQPushButton3("Refresh List & Solar")
+	d.refresh = qt.NewQPushButton3("Refresh List && Solar")
 	filterRow.AddWidget(d.search.QWidget)
 	filterRow.AddWidget(d.band.QWidget)
+	filterRow.AddWidget(sortLabel.QWidget)
 	filterRow.AddWidget(d.sortBy.QWidget)
 	filterRow.AddWidget(d.refresh.QWidget)
 
@@ -130,11 +141,23 @@ func newARDOPConnectDialog(parent *qt.QWidget, cfg config.Config, transport stri
 	d.table.SetSelectionBehavior(qt.QAbstractItemView__SelectRows)
 	d.table.SetSelectionMode(qt.QAbstractItemView__SingleSelection)
 	d.table.SetEditTriggers(qt.QAbstractItemView__NoEditTriggers)
-	d.table.SetSortingEnabled(true)
+	d.table.SetSortingEnabled(false)
 	d.table.SetAlternatingRowColors(true)
 	d.table.VerticalHeader().SetVisible(false)
 	d.table.HorizontalHeader().SetStretchLastSection(true)
-	layout.AddWidget(d.table.QWidget)
+	d.table.HorizontalHeader().SetSectionsClickable(true)
+	d.table.HorizontalHeader().SetSortIndicatorShown(true)
+	d.table.HorizontalHeader().SetSortIndicator(d.sortCol, sortOrder(d.sortDesc))
+	rowH := d.table.VerticalHeader().DefaultSectionSize()
+	if rowH <= 0 {
+		rowH = 24
+	}
+	headerH := d.table.HorizontalHeader().SizeHint().Height()
+	if headerH <= 0 {
+		headerH = 28
+	}
+	d.table.SetMinimumHeight(headerH + rowH*10 + 8)
+	layout.AddWidget2(d.table.QWidget, 1)
 
 	form := qt.NewQFormLayout2()
 	layout.AddLayout(form.QLayout)
@@ -156,6 +179,7 @@ func newARDOPConnectDialog(parent *qt.QWidget, cfg config.Config, transport stri
 	d.monitor = newTNCMonitorPanel(d.monitorBox)
 	monitorLayout.AddWidget(d.monitor.root)
 	layout.AddWidget(d.monitorBox)
+	d.syncMonitorVisible()
 
 	btnRow := qt.NewQHBoxLayout2()
 	layout.AddLayout(btnRow.QLayout)
@@ -169,36 +193,86 @@ func newARDOPConnectDialog(parent *qt.QWidget, cfg config.Config, transport stri
 	d.transport.OnCurrentTextChanged(func(string) { d.reloadBandwidthChoices() })
 	d.search.OnTextChanged(func(string) { d.applyFilter() })
 	d.band.OnCurrentTextChanged(func(string) { d.applyFilter() })
-	d.sortBy.OnCurrentTextChanged(func(string) { d.applyFilter() })
+	d.sortBy.OnCurrentTextChanged(func(string) { d.sortFromDropdown() })
 	d.refresh.OnClicked(func() { d.loadList(true) })
 	d.table.OnCurrentCellChanged(func(row, _, _, _ int) { d.fillFromRow(row) })
 	d.table.OnCellDoubleClicked(func(row, _ int) {
 		d.fillFromRow(row)
+		d.rememberSize()
 		d.dialog.Accept()
 	})
+	d.table.HorizontalHeader().OnSectionClicked(func(col int) { d.sortFromHeader(col) })
 	d.monitorToggle.OnToggled(func(on bool) {
-		d.monitorBox.SetVisible(on)
+		d.monitorPinned = on
+		d.syncMonitorVisible()
 	})
 	d.monitorPop.OnClicked(func() {
 		if d.onPopOut != nil {
 			d.onPopOut()
 		}
 	})
-	cancel.OnClicked(func() { d.dialog.Reject() })
+	cancel.OnClicked(func() {
+		d.rememberSize()
+		d.dialog.Reject()
+	})
 	d.connect.OnClicked(func() {
 		if _, err := d.target(); err != nil {
 			qt.QMessageBox_Warning(d.dialog.QWidget, "Connect", err.Error())
 			return
 		}
+		d.rememberSize()
 		d.dialog.Accept()
 	})
+	d.dialog.OnFinished(func(int) { d.rememberSize() })
 
+	d.applyWindowSize()
 	d.loadList(false)
 	return d
 }
 
+func sortOrder(desc bool) qt.SortOrder {
+	if desc {
+		return qt.DescendingOrder
+	}
+	return qt.AscendingOrder
+}
+
+func (d *ardopConnectDialog) applyWindowSize() {
+	availW, availH := 0, 0
+	if screen := d.dialog.Screen(); screen != nil {
+		geo := screen.AvailableGeometry()
+		availW, availH = geo.Width(), geo.Height()
+	} else if screen := qt.QGuiApplication_PrimaryScreen(); screen != nil {
+		geo := screen.AvailableGeometry()
+		availW, availH = geo.Width(), geo.Height()
+	}
+	if availW > 0 && availH > 0 {
+		d.dialog.SetMaximumSize2(availW, availH)
+	}
+	w, h := fitConnectWindowSize(d.cfg.ConnectWidth, d.cfg.ConnectHeight, availW, availH)
+	d.dialog.Resize(w, h)
+}
+
+func (d *ardopConnectDialog) rememberSize() {
+	if d == nil || d.dialog == nil {
+		return
+	}
+	w, h := d.dialog.Width(), d.dialog.Height()
+	if w <= 0 || h <= 0 {
+		return
+	}
+	d.cfg.ConnectWidth = w
+	d.cfg.ConnectHeight = h
+	if d.onSize != nil {
+		d.onSize(w, h)
+	}
+}
+
 func (d *ardopConnectDialog) Exec() int {
-	return d.dialog.Exec()
+	d.applyWindowSize()
+	result := d.dialog.Exec()
+	d.rememberSize()
+	return result
 }
 
 func (d *ardopConnectDialog) target() (ardopTarget, error) {
@@ -262,6 +336,28 @@ func (d *ardopConnectDialog) applyTelemetry(ev telemetry.Event) {
 	if d != nil && d.monitor != nil {
 		d.monitor.applyEvent(ev)
 	}
+	if d != nil {
+		d.monitorHasData = true
+		d.syncMonitorVisible()
+	}
+}
+
+func (d *ardopConnectDialog) applyIonLink(tel ionlink.Telemetry) {
+	if d != nil && d.monitor != nil {
+		d.monitor.applyIonLink(tel)
+	}
+	if d != nil {
+		d.monitorHasData = true
+		d.syncMonitorVisible()
+	}
+}
+
+func (d *ardopConnectDialog) syncMonitorVisible() {
+	if d == nil || d.monitorBox == nil || d.monitorToggle == nil {
+		return
+	}
+	show := d.monitorToggle.IsChecked() && (d.monitorPinned || d.monitorHasData)
+	d.monitorBox.SetVisible(show)
 }
 
 func transportFromLabel(label string) string {
@@ -358,33 +454,48 @@ func (d *ardopConnectDialog) reloadBands() {
 	for i, row := range d.channels {
 		plain[i] = row.Channel
 	}
+	d.band.BlockSignals(true)
 	d.band.Clear()
 	for _, band := range rmslist.Bands(plain) {
 		d.band.AddItem(band)
 	}
-	if current != "" {
+	if bandFilterIsAll(current) {
+		d.band.SetCurrentText(bandAllLabel)
+	} else if current != "" {
 		d.band.SetCurrentText(current)
+		if d.band.CurrentText() != current {
+			d.band.SetCurrentText(bandAllLabel)
+		}
 	}
+	d.band.BlockSignals(false)
 }
 
 func (d *ardopConnectDialog) applyFilter() {
+	keep := d.selectedKey
+	if keep == "" {
+		keep = d.currentSelectionKey()
+	}
 	plain := make([]rmslist.Channel, len(d.channels))
 	index := map[string]int{}
 	for i, row := range d.channels {
 		plain[i] = row.Channel
 		index[channelKey(row.Channel)] = i
 	}
-	filtered := rmslist.Filter(plain, d.search.Text(), d.band.CurrentText())
+	band := d.band.CurrentText()
+	if bandFilterIsAll(band) {
+		band = ""
+	}
+	filtered := rmslist.Filter(plain, d.search.Text(), band)
 	d.visible = d.visible[:0]
 	for _, ch := range filtered {
 		if i, ok := index[channelKey(ch)]; ok {
 			d.visible = append(d.visible, d.channels[i])
 		}
 	}
-	d.sortVisible()
+	sortGatewayRows(d.visible, d.sortCol, d.sortDesc)
+	d.table.HorizontalHeader().SetSortIndicator(d.sortCol, sortOrder(d.sortDesc))
 
 	dark := d.dialog.Palette().ColorWithCr(qt.QPalette__Window).Lightness() < 128
-	d.table.SetSortingEnabled(false)
 	d.table.SetRowCount(len(d.visible))
 	for i, row := range d.visible {
 		ch := row.Channel
@@ -420,7 +531,7 @@ func (d *ardopConnectDialog) applyFilter() {
 		for col, text := range values {
 			item := qt.NewQTableWidgetItem2(text)
 			if col == 0 {
-				item.SetData(int(qt.UserRole), qt.NewQVariant11(strconv.Itoa(i)))
+				item.SetData(int(qt.UserRole), qt.NewQVariant11(channelKey(ch)))
 			}
 			if col == colReliab || col == colQuality {
 				item.SetToolTip(tip)
@@ -431,55 +542,80 @@ func (d *ardopConnectDialog) applyFilter() {
 			d.table.SetItem(i, col, item)
 		}
 	}
-	d.table.SetSortingEnabled(true)
+	d.table.ResizeColumnsToContents()
+	d.restoreSelection(keep)
 }
 
-func (d *ardopConnectDialog) sortVisible() {
-	switch d.sortBy.CurrentText() {
-	case "Distance":
-		sort.SliceStable(d.visible, func(i, j int) bool {
-			a, b := d.visible[i], d.visible[j]
-			switch {
-			case a.HasDistance && b.HasDistance:
-				if a.DistanceKm != b.DistanceKm {
-					return a.DistanceKm < b.DistanceKm
-				}
-			case a.HasDistance != b.HasDistance:
-				return a.HasDistance
-			}
-			return a.Callsign < b.Callsign
-		})
-	case "Frequency":
-		sort.SliceStable(d.visible, func(i, j int) bool {
-			if d.visible[i].DialHz != d.visible[j].DialHz {
-				return d.visible[i].DialHz < d.visible[j].DialHz
-			}
-			return d.visible[i].Callsign < d.visible[j].Callsign
-		})
-	case "Callsign":
-		sort.SliceStable(d.visible, func(i, j int) bool {
-			if d.visible[i].Callsign != d.visible[j].Callsign {
-				return d.visible[i].Callsign < d.visible[j].Callsign
-			}
-			return d.visible[i].DialHz < d.visible[j].DialHz
-		})
-	default:
-		sort.SliceStable(d.visible, func(i, j int) bool {
-			a, b := d.visible[i], d.visible[j]
-			switch {
-			case a.HasProp && b.HasProp:
-				if a.Prop.Reliability != b.Prop.Reliability {
-					return a.Prop.Reliability > b.Prop.Reliability
-				}
-			case a.HasProp != b.HasProp:
-				return a.HasProp
-			}
-			if a.HasDistance && b.HasDistance && a.DistanceKm != b.DistanceKm {
-				return a.DistanceKm < b.DistanceKm
-			}
-			return a.Callsign < b.Callsign
-		})
+func (d *ardopConnectDialog) currentSelectionKey() string {
+	row := d.table.CurrentRow()
+	if row < 0 {
+		return ""
 	}
+	item := d.table.Item(row, 0)
+	if item == nil {
+		return ""
+	}
+	return item.Data(int(qt.UserRole)).ToString()
+}
+
+func (d *ardopConnectDialog) restoreSelection(key string) {
+	if key == "" {
+		d.selectedKey = ""
+		return
+	}
+	for i, row := range d.visible {
+		if channelKey(row.Channel) == key {
+			d.table.SelectRow(i)
+			d.selectedKey = key
+			d.fillFromRow(i)
+			return
+		}
+	}
+	d.selectedKey = ""
+}
+
+func (d *ardopConnectDialog) sortFromHeader(col int) {
+	if col < 0 || col > colQuality {
+		return
+	}
+	if d.sortCol == col {
+		d.sortDesc = !d.sortDesc
+	} else {
+		d.sortCol = col
+		d.sortDesc = defaultSortDescending(col)
+	}
+	d.syncSortDropdown()
+	d.applyFilter()
+}
+
+func (d *ardopConnectDialog) sortFromDropdown() {
+	if d.updatingSort {
+		return
+	}
+	label := d.sortBy.CurrentText()
+	col, ok := sortDropdownColumns[label]
+	if !ok {
+		return
+	}
+	d.sortCol = col
+	d.sortDesc = defaultSortDescending(col)
+	d.table.HorizontalHeader().SetSortIndicator(d.sortCol, sortOrder(d.sortDesc))
+	d.applyFilter()
+}
+
+func (d *ardopConnectDialog) syncSortDropdown() {
+	if d.sortBy == nil {
+		return
+	}
+	label := sortDropdownLabel(d.sortCol)
+	d.updatingSort = true
+	d.sortBy.BlockSignals(true)
+	if label == sortCustomLabel && d.sortBy.FindText(sortCustomLabel) < 0 {
+		d.sortBy.AddItem(sortCustomLabel)
+	}
+	d.sortBy.SetCurrentText(label)
+	d.sortBy.BlockSignals(false)
+	d.updatingSort = false
 }
 
 func channelKey(ch rmslist.Channel) string {
@@ -515,15 +651,17 @@ func (d *ardopConnectDialog) fillFromRow(row int) {
 	if item == nil {
 		return
 	}
-	idx, err := strconv.Atoi(item.Data(int(qt.UserRole)).ToString())
-	if err != nil || idx < 0 || idx >= len(d.visible) {
-		d.call.SetText(d.table.Item(row, 0).Text())
-		if freqItem := d.table.Item(row, 1); freqItem != nil {
-			d.freq.SetText(freqItem.Text())
+	key := item.Data(int(qt.UserRole)).ToString()
+	d.selectedKey = key
+	for _, vis := range d.visible {
+		if channelKey(vis.Channel) == key {
+			d.call.SetText(vis.Callsign)
+			d.freq.SetText(fmt.Sprintf("%.1f", float64(vis.DialHz)/1000))
+			return
 		}
-		return
 	}
-	ch := d.visible[idx]
-	d.call.SetText(ch.Callsign)
-	d.freq.SetText(fmt.Sprintf("%.1f", float64(ch.DialHz)/1000))
+	d.call.SetText(d.table.Item(row, 0).Text())
+	if freqItem := d.table.Item(row, 1); freqItem != nil {
+		d.freq.SetText(freqItem.Text())
+	}
 }

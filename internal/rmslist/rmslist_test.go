@@ -148,6 +148,12 @@ func TestFilterSortAndCache(t *testing.T) {
 	if len(filtered) != 1 || filtered[0].Callsign != "K4HVF" {
 		t.Fatalf("filter = %+v", filtered)
 	}
+	if got := Filter(channels, "", "All bands"); len(got) != len(channels) {
+		t.Fatalf("All bands filter kept %d, want %d", len(got), len(channels))
+	}
+	if bands := Bands(channels); len(bands) == 0 || bands[0] != "All bands" {
+		t.Fatalf("Bands = %v, want All bands first", bands)
+	}
 	SortByDistance(channels)
 	if !channels[0].HasDistance {
 		t.Fatal("expected distances from EM12")

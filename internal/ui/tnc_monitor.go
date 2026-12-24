@@ -6,6 +6,7 @@ import (
 
 	qt "github.com/mappu/miqt/qt6"
 
+	"github.com/e14tech/hammail/internal/ionlink"
 	"github.com/e14tech/hammail/internal/telemetry"
 )
 
@@ -18,19 +19,21 @@ const (
 
 // tncMonitorPanel is the Winlink-style TNC status, waterfall, and frame log.
 type tncMonitorPanel struct {
-	root      *qt.QWidget
-	waterfall *waterfallWidget
-	pttLED    *qt.QLabel
-	busyLED   *qt.QLabel
-	state     *qt.QLabel
-	remote    *qt.QLabel
-	mode      *qt.QLabel
-	snr       *qt.QLabel
-	quality   *qt.QLabel
-	rxLevel   *qt.QProgressBar
-	rates     *qt.QLabel
-	frames    *qt.QPlainTextEdit
-	hint      *qt.QLabel
+	root       *qt.QWidget
+	waterfall  *waterfallWidget
+	pttLED     *qt.QLabel
+	busyLED    *qt.QLabel
+	state      *qt.QLabel
+	remote     *qt.QLabel
+	mode       *qt.QLabel
+	snr        *qt.QLabel
+	quality    *qt.QLabel
+	rxLevel    *qt.QProgressBar
+	rates      *qt.QLabel
+	frames     *qt.QPlainTextEdit
+	hint       *qt.QLabel
+	levelLabel *qt.QLabel
+	ionLink    bool
 }
 
 type waterfallWidget struct {
@@ -80,7 +83,8 @@ func newTNCMonitorPanel(parent *qt.QWidget) *tncMonitorPanel {
 
 	levelRow := qt.NewQHBoxLayout2()
 	layout.AddLayout(levelRow.QLayout)
-	levelRow.AddWidget(qt.NewQLabel5("RX Level", p.root).QWidget)
+	p.levelLabel = qt.NewQLabel5("RX Level", p.root)
+	levelRow.AddWidget(p.levelLabel.QWidget)
 	p.rxLevel = qt.NewQProgressBar(p.root)
 	p.rxLevel.SetRange(0, 100)
 	p.rxLevel.SetValue(0)
@@ -169,6 +173,82 @@ func (p *tncMonitorPanel) reset() {
 	p.hint.SetText("Waiting for TNC telemetry…")
 }
 
+func (p *tncMonitorPanel) setIonLinkMode(on bool) {
+	if p == nil {
+		return
+	}
+	p.ionLink = on
+	p.syncIonLinkChrome()
+	if on {
+		p.quality.SetText("Q —")
+		p.rates.SetText("TX — / RX — bps")
+		p.hint.SetText("")
+	}
+}
+
+func (p *tncMonitorPanel) syncIonLinkChrome() {
+	if p == nil {
+		return
+	}
+	hideExtras := p.ionLink
+	if p.waterfall != nil && p.waterfall.widget != nil {
+		p.waterfall.widget.SetVisible(!hideExtras)
+	}
+	if p.levelLabel != nil {
+		p.levelLabel.SetVisible(!hideExtras)
+	}
+	if p.rxLevel != nil {
+		p.rxLevel.SetVisible(!hideExtras)
+	}
+	if p.frames != nil {
+		p.frames.SetVisible(!hideExtras)
+	}
+	if hideExtras && p.hint != nil {
+		p.hint.SetText("")
+	}
+}
+
+func (p *tncMonitorPanel) applyIonLink(tel ionlink.Telemetry) {
+	if p == nil {
+		return
+	}
+	if tel.HasPTT && tel.PTT {
+		p.pttLED.SetStyleSheet(ledPTTStyle)
+	} else {
+		p.pttLED.SetStyleSheet(ledOffStyle)
+	}
+	if tel.HasBusy && tel.Busy {
+		p.busyLED.SetStyleSheet(ledBusyStyle)
+	} else {
+		p.busyLED.SetStyleSheet(ledOffStyle)
+	}
+	state := "—"
+	if tel.Connected {
+		state = "CONNECTED"
+	} else if tel.Disconnected {
+		state = telemetry.StateDISC
+	}
+	p.state.SetText(state)
+	remote := "—"
+	if tel.Connected && strings.TrimSpace(tel.Peer) != "" {
+		remote = tel.Peer
+	}
+	p.remote.SetText(remote)
+	mode := "—"
+	if tel.HasGear && tel.Gear != "" {
+		mode = tel.Gear
+	}
+	p.mode.SetText(mode)
+	if tel.HasSNR {
+		p.snr.SetText(fmt.Sprintf("SNR %.1f dB", tel.SNR))
+	} else {
+		p.snr.SetText("SNR —")
+	}
+	p.quality.SetText("Q —")
+	p.rates.SetText("TX — / RX — bps")
+	p.hint.SetText("")
+}
+
 func (p *tncMonitorPanel) applyEvent(ev telemetry.Event) {
 	switch ev.Type {
 	case telemetry.TypeStatus:
@@ -183,6 +263,9 @@ func (p *tncMonitorPanel) applyEvent(ev telemetry.Event) {
 		}
 	case telemetry.TypeFFT:
 		if ev.FFT != nil {
+			if p.waterfall != nil && p.waterfall.widget != nil {
+				p.waterfall.widget.SetVisible(true)
+			}
 			p.waterfall.push(*ev.FFT)
 			p.hint.SetText("")
 		}

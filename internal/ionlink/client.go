@@ -41,11 +41,13 @@ type Telemetry struct {
 	Disconnected bool
 	PTT          bool
 	HasPTT       bool
+	Busy         bool
+	HasBusy      bool
 	Buffer       int
 	HasBuffer    bool
 	SNR          float64
 	HasSNR       bool
-	Gear         int
+	Gear         string
 	HasGear      bool
 	Unknown      bool
 }
@@ -458,10 +460,11 @@ func (c *Client) handleLine(line string) {
 		tel := ParseTelemetry(line)
 		c.mu.Lock()
 		mergeTelemetry(&c.telem, tel)
+		merged := c.telem
 		cb := c.opts.OnTelemetry
 		c.mu.Unlock()
-		if cb != nil {
-			cb(tel)
+		if cb != nil && !tel.Unknown {
+			cb(merged)
 		}
 		if tel.Connected {
 			c.noteConnected(tel.Peer)
@@ -566,6 +569,13 @@ func ParseTelemetry(line string) Telemetry {
 		} else {
 			tel.Unknown = true
 		}
+	case "BUSY":
+		if len(fields) >= 2 {
+			tel.HasBusy = true
+			tel.Busy = strings.EqualFold(fields[1], "ON")
+		} else {
+			tel.Unknown = true
+		}
 	case "BUFFER":
 		if len(fields) >= 2 {
 			n, err := strconv.Atoi(fields[1])
@@ -592,13 +602,13 @@ func ParseTelemetry(line string) Telemetry {
 		}
 	case "GEAR":
 		if len(fields) >= 2 {
-			n, err := strconv.Atoi(fields[1])
-			if err != nil || n < 0 || n > 8 {
+			gear, ok := parseGear(fields[1])
+			if !ok {
 				tel.Unknown = true
 				return tel
 			}
 			tel.HasGear = true
-			tel.Gear = n
+			tel.Gear = gear
 		} else {
 			tel.Unknown = true
 		}
@@ -606,6 +616,21 @@ func ParseTelemetry(line string) Telemetry {
 		tel.Unknown = true
 	}
 	return tel
+}
+
+func parseGear(raw string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", false
+	}
+	if strings.EqualFold(raw, "L") {
+		return "L", true
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 {
+		return "", false
+	}
+	return strconv.Itoa(n), true
 }
 
 func mergeTelemetry(dst *Telemetry, src Telemetry) {
@@ -621,10 +646,25 @@ func mergeTelemetry(dst *Telemetry, src Telemetry) {
 	if src.Disconnected {
 		dst.Connected = false
 		dst.Disconnected = true
+		dst.Peer = ""
+		dst.HasPTT = false
+		dst.PTT = false
+		dst.HasBusy = false
+		dst.Busy = false
+		dst.HasBuffer = false
+		dst.Buffer = 0
+		dst.HasSNR = false
+		dst.SNR = 0
+		dst.HasGear = false
+		dst.Gear = ""
 	}
 	if src.HasPTT {
 		dst.HasPTT = true
 		dst.PTT = src.PTT
+	}
+	if src.HasBusy {
+		dst.HasBusy = true
+		dst.Busy = src.Busy
 	}
 	if src.HasBuffer {
 		dst.HasBuffer = true
